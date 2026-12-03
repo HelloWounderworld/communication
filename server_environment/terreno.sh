@@ -1,43 +1,43 @@
 #!/bin/sh
 # =============================================================================
-#  terreno.sh — "Em que terreno estou pisando?"
+#  terreno.sh — 「いま自分はどんな環境 (terreno) に立っているのか?」
 #
-#  Reconhecimento SOMENTE-LEITURA do servidor/ambiente em que você está logado.
-#  Responde, com evidências e grau de confiança:
+#  ログイン中のサーバー/環境を読み取り専用で調査する。
+#  次の問いに、根拠と確信度を添えて答える:
 #
-#    QUEM sou aqui ......... usuário, grupos, sudo, capabilities, user namespace,
-#                            seccomp, LSM (SELinux/AppArmor), sockets de daemons
-#    ONDE estou ............ hostname, interfaces/IPs, rota de saída, DNS, SSH
-#    O QUE é esta máquina .. pilha de camadas
-#                              hardware -> hipervisor -> kernel -> container -> distro
-#                            e o "SO real" do host quando há container/WSL/VM
-#    COM O QUE conto ....... CPU/RAM EFETIVAS (cgroups), GPU, disco, montagens
-#    O QUE roda aqui ....... Docker/Podman/k8s, systemd, libc, linguagens
+#    誰として ............ ユーザー、グループ、sudo、ケーパビリティ、ユーザー名前空間、
+#                          seccomp、LSM (SELinux/AppArmor)、デーモンのソケット
+#    どこに .............. ホスト名、インターフェース/IP、送信経路、DNS、SSH
+#    このマシンは何か .... レイヤー構成
+#                            ハードウェア -> ハイパーバイザー -> カーネル -> コンテナ -> ディストリビューション
+#                          コンテナ/WSL/VM 配下の場合はホストの「実 OS」も推定する
+#    何が使えるか ........ 実効 CPU/RAM (cgroups)、GPU、ディスク、マウント
+#    何が動いているか .... Docker/Podman/k8s、systemd、libc、言語ランタイム
 #
-#  Princípios de projeto
-#    1. POSIX sh puro: dash, bash, ksh/mksh, BusyBox ash (Alpine), zsh em modo sh.
-#    2. Somente leitura: não instala, não altera; só grava o arquivo de -o.
-#    3. Offline por padrão: nenhuma conexão de rede sem --public-ip.
-#    4. Sem vazamento: não imprime valores de env, tokens nem senhas de proxy.
-#    5. Evidência antes de veredito: cada conclusão traz os sinais e o peso deles.
-#    6. Degradação graciosa: sem ip/ss/lscpu/lsblk, lê /proc e /sys diretamente.
+#  設計方針
+#    1. 純粋な POSIX sh: dash、bash、ksh/mksh、BusyBox ash (Alpine)、sh モードの zsh。
+#    2. 読み取り専用: インストールも変更もしない。書き込むのは -o の出力ファイルのみ。
+#    3. 既定はオフライン: --public-ip なしではネットワーク接続を一切行わない。
+#    4. 秘密情報を漏らさない: 環境変数の値、トークン、プロキシのパスワードは出力しない。
+#    5. 判定より根拠が先: すべての結論に、根拠となるシグナルとその重みを添える。
+#    6. グレースフルデグラデーション: ip/ss/lscpu/lsblk がなければ /proc と /sys を直接読む。
 #
-#  Requisitos: sh + awk sed grep tr cut sort head tail wc uname id (BusyBox basta)
-#  Uso:        sh terreno.sh --help
+#  必要なもの: sh + awk sed grep tr cut sort head tail wc uname id (BusyBox で足りる)
+#  使い方:     sh terreno.sh --help
 # =============================================================================
 
-VERSION=1.1.0
+VERSION=1.1.0-ja
 
-# --- Contexto original, antes de normalizar o ambiente -----------------------
+# --- 環境を正規化する前の元の値 ---------------------------------------------
 ORIG_LANG=${LANG:-}
 ORIG_LC_ALL=${LC_ALL:-}
 ORIG_PATH=${PATH:-}
 
-# Saída das ferramentas em C/inglês: parsing estável mesmo em sistemas ja_JP/pt_BR.
+# ツールの出力を C ロケール (英語) に固定: ja_JP/pt_BR の環境でも解析が安定する。
 LC_ALL=C
 export LC_ALL
 unset LANGUAGE
-# Ferramentas de diagnóstico vivem em sbin, ausente do PATH de usuários comuns.
+# 診断ツールは sbin にあるが、一般ユーザーの PATH には含まれていない。
 PATH="${PATH:-/usr/bin:/bin}:/usr/local/sbin:/usr/sbin:/sbin"
 SYSTEMD_PAGER='cat'
 SYSTEMD_COLORS=0
@@ -49,7 +49,7 @@ NL='
 TAB=$(printf '\t')
 
 # =============================================================================
-# Opções
+# オプション
 # =============================================================================
 FORMAT=text
 FORMAT_SET=0
@@ -65,41 +65,41 @@ die() { printf 'terreno.sh: %s\n' "$*" >&2; exit 2; }
 
 usage() {
   cat <<'EOF'
-terreno.sh — reconhecimento somente-leitura do servidor em que você está
+terreno.sh — ログイン中のサーバーを読み取り専用で調査する
 
-USO
-  sh terreno.sh [opções]
+使い方
+  sh terreno.sh [オプション]
 
-OPÇÕES
-  -f, --format FMT   text (padrão) | md | json
-  -o, --output ARQ   grava o relatório em ARQ (.md/.json definem o formato)
-  -s, --summary      só o veredito e os achados
-      --full         não trunca listas longas (montagens, sockets, serviços)
-      --public-ip    AUTORIZA rede: descobre o IP público de saída via HTTPS
-                     (ipify, ifconfig.me, icanhazip). Desligado por padrão.
-      --no-sudo      não executa 'sudo -n -l' (evita registro no log de auth)
-      --no-color     sem cores (a variável NO_COLOR também desliga)
-      --color        força cores
-      --timeout N    limite, em segundos, por comando externo (padrão: 5)
-  -V, --version      versão
-  -h, --help         esta ajuda
+オプション
+  -f, --format FMT   text (既定) | md | json
+  -o, --output FILE  レポートを FILE に書き込む (拡張子 .md/.json で形式を決定)
+  -s, --summary      判定と所見のみ表示
+      --full         長いリスト (マウント、ソケット、サービス) を省略しない
+      --public-ip    ネットワーク利用を許可: HTTPS で外部から見た送信元 IP を取得
+                     (ipify、ifconfig.me、icanhazip)。既定では無効。
+      --no-sudo      'sudo -n -l' を実行しない (認証ログへの記録を避ける)
+      --no-color     色なし (環境変数 NO_COLOR でも無効化できる)
+      --color        色を強制する
+      --timeout N    外部コマンド 1 つあたりの制限時間 (秒、既定: 5)
+  -V, --version      バージョン
+  -h, --help         このヘルプ
 
-GARANTIAS
-  - Não grava nada no sistema (exceto ARQ de -o) e não instala nada.
-  - Não abre conexões de rede sem --public-ip.
-  - Não imprime segredos: valores de variáveis de ambiente arbitrárias e
-    tokens são omitidos; credenciais em URLs de proxy são mascaradas.
+保証
+  - システムには何も書き込まない (-o の FILE を除く)。何もインストールしない。
+  - --public-ip なしではネットワーク接続を開かない。
+  - 秘密情報を出力しない: 任意の環境変数の値とトークンは省略し、
+    プロキシ URL 内の認証情報はマスクする。
 
-EXEMPLOS
-  sh terreno.sh                                 relatório completo no terminal
-  sh terreno.sh -s                              só o veredito
-  sh terreno.sh -o servidor.md                  relatório em Markdown
-  sh terreno.sh -f json > fatos.json            fatos para automação
-  ssh usuario@host 'sh -s' < terreno.sh         roda remotamente, sem copiar
-  ssh usuario@host 'sh -s -- -s' < terreno.sh   idem, com opções
+例
+  sh terreno.sh                                 ターミナルに完全なレポート
+  sh terreno.sh -s                              判定のみ
+  sh terreno.sh -o server.md                    Markdown でレポートを出力
+  sh terreno.sh -f json > facts.json            自動化向けのファクト (JSON)
+  ssh user@host 'sh -s' < terreno.sh            コピーせずにリモートで実行
+  ssh user@host 'sh -s -- -s' < terreno.sh      同上、オプション付き
 
-CÓDIGOS DE SAÍDA
-  0 sucesso; 2 erro de uso ou de gravação
+終了コード
+  0 成功、2 使用法の誤りまたは書き込み失敗
 EOF
 }
 
@@ -107,9 +107,9 @@ while [ $# -gt 0 ]; do
   case $1 in
     -h|--help) usage; exit 0 ;;
     -V|--version) printf 'terreno.sh %s\n' "$VERSION"; exit 0 ;;
-    -f|--format) [ $# -ge 2 ] || die "falta o valor de $1"; FORMAT=$2; FORMAT_SET=1; shift ;;
+    -f|--format) [ $# -ge 2 ] || die "$1 に値が指定されていない"; FORMAT=$2; FORMAT_SET=1; shift ;;
     --format=*) FORMAT=${1#*=}; FORMAT_SET=1 ;;
-    -o|--output) [ $# -ge 2 ] || die "falta o valor de $1"; OUTFILE=$2; shift ;;
+    -o|--output) [ $# -ge 2 ] || die "$1 に値が指定されていない"; OUTFILE=$2; shift ;;
     --output=*) OUTFILE=${1#*=} ;;
     -s|--summary) SUMMARY_ONLY=1 ;;
     --full) FULL=1 ;;
@@ -117,15 +117,15 @@ while [ $# -gt 0 ]; do
     --no-sudo) WANT_SUDO=0 ;;
     --no-color) COLOR_MODE=never ;;
     --color) COLOR_MODE=always ;;
-    --timeout) [ $# -ge 2 ] || die "falta o valor de $1"; TMO=$2; shift ;;
+    --timeout) [ $# -ge 2 ] || die "$1 に値が指定されていない"; TMO=$2; shift ;;
     --timeout=*) TMO=${1#*=} ;;
-    *) die "opção desconhecida: $1 (veja --help)" ;;
+    *) die "不明なオプション: $1 (--help を参照)" ;;
   esac
   shift
 done
 
-case $FORMAT in text|md|json) ;; *) die "formato inválido: $FORMAT (use text, md ou json)" ;; esac
-case $TMO in ''|*[!0-9]*|0) die "--timeout exige um inteiro positivo" ;; esac
+case $FORMAT in text|md|json) ;; *) die "無効な形式: $FORMAT (text、md、json のいずれか)" ;; esac
+case $TMO in ''|*[!0-9]*|0) die "--timeout には正の整数を指定すること" ;; esac
 if [ -n "$OUTFILE" ] && [ "$FORMAT_SET" = 0 ]; then
   case $OUTFILE in *.md|*.markdown) FORMAT=md ;; *.json) FORMAT=json ;; esac
 fi
@@ -146,8 +146,8 @@ fi
 PROGRESS=0
 [ -t 2 ] && PROGRESS=1
 
-# timeout(1) existe no coreutils, no BusyBox (o antigo usa "-t N") e no FreeBSD;
-# no macOS só como gtimeout (Homebrew). Sem nenhum deles, tmo_sh faz o papel.
+# timeout(1) は coreutils、BusyBox (旧版は "-t N" 形式)、FreeBSD にある。
+# macOS では gtimeout (Homebrew) のみ。どれもなければ tmo_sh が代わりを務める。
 TIMEOUT_MODE='sh'
 TIMEOUT_BIN=''
 for _t in timeout gtimeout; do
@@ -158,15 +158,15 @@ for _t in timeout gtimeout; do
 done
 
 # =============================================================================
-# Utilitários
+# ユーティリティ
 # =============================================================================
 have()   { command -v "$1" >/dev/null 2>&1; }
 isnum()  { case $1 in ''|*[!0-9]*) return 1 ;; esac; return 0; }
 lower()  { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 num_lt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !((a + 0) < (b + 0)) }'; }
 
-# Executa comando externo com limite de tempo e stdin fechado. O stdin fechado
-# é essencial no modo "ssh host 'sh -s' < terreno.sh", em que o stdin É o script.
+# 外部コマンドを時間制限付き・stdin を閉じた状態で実行する。stdin を閉じるのは
+# "ssh host 'sh -s' < terreno.sh" 形式では必須: そこでは stdin がスクリプト本体だから。
 tmo() {
   case $TIMEOUT_MODE in
     std) "$TIMEOUT_BIN" "$TMO" "$@" </dev/null ;;
@@ -175,15 +175,15 @@ tmo() {
   esac
 }
 
-# Timeout em sh puro (macOS, alguns BSDs): o comando roda em segundo plano e um
-# vigia o encerra após TMO s. Três cuidados:
-#  1. o vigia escreve em /dev/null, para não segurar o pipe da substituição de comando;
-#  2. ao vencer o prazo, mata a ÁRVORE do comando (descendentes primeiro): um filho
-#     órfão (ex.: o "sleep" dentro de um wrapper) manteria o pipe aberto e travaria
-#     tudo — o timeout do GNU evita isso matando o grupo de processos;
-#  3. dispensado, o vigia mata o próprio sleep, sem deixar processos para trás.
+# 純粋な sh による timeout (macOS、一部の BSD): コマンドをバックグラウンドで実行し、
+# 監視役が TMO 秒後に終了させる。注意点は 3 つ:
+#  1. 監視役は /dev/null に書き込む。コマンド置換のパイプを掴んだままにしないため。
+#  2. 期限切れ時はコマンドのプロセスツリー全体を (子孫から先に) kill する。孤児になった
+#     子プロセス (例: ラッパー内の "sleep") がパイプを開いたままにすると全体が止まる
+#     — GNU timeout はプロセスグループごと kill することでこれを回避している。
+#  3. 不要になった監視役は自分の sleep も kill し、プロセスを残さない。
 kill_tree() {
-  # shellcheck disable=SC2046  # lista de PIDs, divisão em palavras intencional
+  # shellcheck disable=SC2046  # PID のリスト: 単語分割は意図的
   kill $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
     { par[$1] = $2 }
     END { n = 1; q[1] = root
@@ -208,19 +208,19 @@ tmo_sh() {
   return "$_trc"
 }
 
-# sysctl de BSD/macOS: um valor, sem erro na tela
+# BSD/macOS の sysctl: 値を 1 つ取得し、エラーは画面に出さない
 sc() { sysctl -n "$1" 2>/dev/null; }
 
-# Primeira linha de um arquivo; vazio se ausente/ilegível (inclusive EPERM/EIO
-# em /proc e /sys, onde -r pode dizer "sim" e a leitura falhar).
-# Usa head(1), não o "read" embutido: dash, BusyBox e mksh leem 1 byte por vez,
-# e os handlers de /proc/sys devolvem EOF com offset != 0 — cap_last_cap "40"
-# viraria "4". Só o bash (que lê em blocos) escaparia do erro.
+# ファイルの先頭行。存在しない/読めない場合は空 (/proc や /sys での EPERM/EIO も含む。
+# そこでは -r が「読める」と答えても読み取り自体が失敗しうる)。
+# 組み込みの "read" ではなく head(1) を使う: dash、BusyBox、mksh は 1 バイトずつ読み、
+# /proc/sys のハンドラはオフセット != 0 で EOF を返す — cap_last_cap の "40" が
+# "4" になってしまう。ブロック単位で読む bash だけがこの不具合を免れる。
 rd() { if [ -r "$1" ]; then head -n 1 "$1" 2>/dev/null; fi; }
-# Conteúdo terminado em NUL (device-tree, attr/current).
+# NUL 終端の内容 (device-tree、attr/current)。
 rdz() { if [ -r "$1" ]; then tr -d '\000' 2>/dev/null <"$1"; fi; }
 
-# hb VALOR [MULTIPLICADOR] -> tamanho legível em base 1024 (vazio se não numérico)
+# hb 値 [乗数] -> 1024 進の可読サイズ (数値でなければ空)
 hb() {
   awk -v v="$1" -v m="${2:-1}" 'BEGIN {
     if (v !~ /^[0-9]+$/) exit
@@ -239,8 +239,8 @@ hasf() { case $CPU_FLAGS in *" $1 "*) return 0 ;; esac; return 1; }
 
 lscpu_get() { printf '%s\n' "$LSCPU" | sed -n "s/^$1:[[:space:]]*//p" | head -n1; }
 
-# Mascara valores de argumentos com nome sensível ("--password=x", "-Dtoken=x",
-# "--api-key x"): PID 1 de container costuma ser a aplicação, com segredos na linha de comando.
+# 名前が機密を示す引数の値をマスクする ("--password=x"、"-Dtoken=x"、"--api-key x")。
+# コンテナの PID 1 はアプリ本体であることが多く、コマンドラインに秘密情報を含みうる。
 redact() {
   printf '%s\n' "$1" | awk '{
     for (i = 1; i <= NF; i++) {
@@ -256,10 +256,10 @@ redact() {
 step()     { if [ "$PROGRESS" = 1 ]; then printf '\r\033[K terreno.sh > %s...' "$1" >&2; fi; }
 step_end() { if [ "$PROGRESS" = 1 ]; then printf '\r\033[K' >&2; fi; }
 
-# "mount" de BSD/macOS -> formato de /proc/self/mountinfo. Com isso, todo o código
-# que já lê MOUNTINFO (raiz, noexec, montagens, FS de rede) serve também lá.
-#   FreeBSD/macOS:   SRC on MP (TIPO, opç1, opç2)
-#   OpenBSD/NetBSD:  SRC on MP type TIPO (opç1, opç2)
+# BSD/macOS の "mount" 出力 -> /proc/self/mountinfo 形式。これにより MOUNTINFO を読む
+# 既存のコード (ルート、noexec、マウント一覧、ネットワーク FS) がそのまま使える。
+#   FreeBSD/macOS:   SRC on MP (TYPE, opt1, opt2)
+#   OpenBSD/NetBSD:  SRC on MP type TYPE (opt1, opt2)
 mount_to_mountinfo() {
   mount 2>/dev/null | awk '
     function esc(s,  i, c, o) { o = ""; for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); o = o (c == " " ? "\\040" : c) } return o }
@@ -280,8 +280,8 @@ mount_to_mountinfo() {
     }'
 }
 
-# Flags de CPU de macOS/BSD normalizadas para os nomes do Linux, para que hasf e
-# x86_level_flags funcionem igual (ex.: SSE4.1 -> sse4_1, LZCNT -> abm, HV -> hypervisor).
+# macOS/BSD の CPU フラグを Linux の名前に正規化し、hasf と x86_level_flags が同じように
+# 動くようにする (例: SSE4.1 -> sse4_1、LZCNT -> abm、HV -> hypervisor)。
 unix_cpu_flags() {
   _raw=''
   case $OS_FAMILY in
@@ -301,8 +301,8 @@ unix_cpu_flags() {
 }
 
 # =============================================================================
-# Emissores. Os probes chamam sec/kv/kvo/blk; o formato decide a renderização.
-# Tudo é acumulado em BODY (sem subshell), para o VEREDITO poder vir no topo.
+# 出力関数。プローブは sec/kv/kvo/blk を呼び、描画方法は出力形式が決める。
+# すべて BODY に蓄積する (サブシェルなし)。これにより判定 (VEREDITO) を先頭に置ける。
 # =============================================================================
 BODY=''
 MD_TBL=0
@@ -335,7 +335,7 @@ jfield() {
   BODY="$BODY      \"$1\": $2"
 }
 
-sec() {  # sec CHAVE "Título"
+sec() {  # sec キー "タイトル"
   case $FORMAT in
     text) out ""; out "${C_B}${C_C}== $2 ==${C_0}" ;;
     md) out ""; out "## $2"; out ""; MD_TBL=0 ;;
@@ -351,19 +351,21 @@ endsec() {
   fi
 }
 
-kv() {  # kv CHAVE "Rótulo" "valor"  (valor vazio => n/d; em JSON, null)
+kv() {  # kv キー "ラベル" "値"  (値が空 => 取得不可。JSON では null)
   _e3=$3
   case $_e3 in *"$NL"*) _e3=$(printf '%s' "$_e3" | tr '\n' ' ') ;; esac
   case $FORMAT in
     text)
-      [ -n "$_e3" ] || _e3="${C_D}n/d${C_0}"
+      [ -n "$_e3" ] || _e3="${C_D}取得不可${C_0}"
       _ew=$LW
-      # printf alinha por bytes; compensa os bytes de continuação UTF-8 do rótulo
-      case $2 in *[![:print:]]*) _ew=$(( LW + $(printf '%s' "$2" | tr -cd '\200-\277' | wc -c) )) ;; esac
+      # printf はバイト数で桁揃えする。UTF-8 ラベルは (バイト数 - 表示幅) を補正: 継続バイト
+      # (\200-\277) を足し、3/4 バイト文字の先頭バイト (\340-\367 = 全角 2 桁) を引く。
+      # 前提: ラベルの 3 バイト文字はすべて全角 (半角カナや "—" 等の曖昧幅文字は使わない)
+      case $2 in *[![:print:]]*) _ew=$(( LW + $(printf '%s' "$2" | tr -cd '\200-\277' | wc -c) - $(printf '%s' "$2" | tr -cd '\340-\367' | wc -c) )) ;; esac
       out "$(printf "  %-${_ew}s %s" "$2:" "$_e3")" ;;
     md)
-      if [ "$MD_TBL" = 0 ]; then out "| Campo | Valor |"; out "|---|---|"; MD_TBL=1; fi
-      [ -n "$_e3" ] || _e3='n/d'
+      if [ "$MD_TBL" = 0 ]; then out "| 項目 | 値 |"; out "|---|---|"; MD_TBL=1; fi
+      [ -n "$_e3" ] || _e3='取得不可'
       case $_e3 in *'|'*) _e3=$(printf '%s' "$_e3" | sed 's/|/\\|/g') ;; esac
       out "| $2 | $_e3 |" ;;
     json)
@@ -371,9 +373,9 @@ kv() {  # kv CHAVE "Rótulo" "valor"  (valor vazio => n/d; em JSON, null)
   esac
 }
 
-kvo() { [ -n "$3" ] || return 0; kv "$@"; }  # só emite se houver valor
+kvo() { [ -n "$3" ] || return 0; kv "$@"; }  # 値がある場合だけ出力する
 
-blk() {  # blk CHAVE "Rótulo" "texto multilinha"
+blk() {  # blk キー "ラベル" "複数行テキスト"
   if [ -z "$3" ]; then kv "$1" "$2" ""; return 0; fi
   _ecap=$CAPN
   [ "$FULL" = 1 ] && _ecap=0
@@ -383,23 +385,23 @@ blk() {  # blk CHAVE "Rótulo" "texto multilinha"
       out "$(printf '%s\n' "$3" | awk -v cap="$_ecap" '
         NF == 0 { next }
         { n++; if (cap == 0 || n <= cap) print "      " $0 }
-        END { if (cap > 0 && n > cap) printf "      ... (+%d linhas; use --full)\n", n - cap }')" ;;
+        END { if (cap > 0 && n > cap) printf "      ... (ほか %d 行。--full で全表示)\n", n - cap }')" ;;
     md)
       out ""; out "**$2**"; out ""; out '```'
       out "$(printf '%s\n' "$3" | awk -v cap="$_ecap" '
         NF == 0 { next }
         { n++; if (cap == 0 || n <= cap) print }
-        END { if (cap > 0 && n > cap) printf "... (+%d linhas; use --full)\n", n - cap }')"
+        END { if (cap > 0 && n > cap) printf "... (ほか %d 行。--full で全表示)\n", n - cap }')"
       out '```'; out ""; MD_TBL=0 ;;
     json) jfield "$1" "$(jarr "$3")" ;;
   esac
 }
 
-finding() { FINDINGS="$FINDINGS$1$TAB$2$NL"; }   # níveis: ALTO, ATENCAO, INFO
+finding() { FINDINGS="$FINDINGS$1$TAB$2$NL"; }   # レベル: ALTO (高)、ATENCAO (注意)、INFO (情報)。コードは JSON 互換のため不変
 findings_by_level() { printf '%s' "$FINDINGS" | awk -F "$TAB" -v l="$1" '$1 == l { print $2 }'; }
 
 # =============================================================================
-# Coleta de base (dados compartilhados por várias seções)
+# 基本情報の収集 (複数のセクションで共有するデータ)
 # =============================================================================
 init_base() {
   OS_KERNEL=$(uname -s 2>/dev/null)
@@ -419,10 +421,10 @@ init_base() {
   DMESG_BOOT=${TERRENO_DMESG_BOOT:-/var/run/dmesg.boot}
   SELF=/nonexistent
   if [ "$OS_FAMILY" = linux ]; then
-    # PID deste shell como o /proc montado o enxerga. Difere de $$ quando o /proc é
-    # de outro namespace de PID (nsenter -p sem -m, unshare -p sem --mount-proc): aí
-    # /proc/$$ seria OUTRO processo. O "read" embutido roda no próprio shell, então
-    # /proc/self é ele (não um filho); /proc/PID/status tolera leitura byte a byte.
+    # /proc から見たこのシェルの PID。/proc が別の PID 名前空間のもの (-m なしの nsenter -p、
+    # --mount-proc なしの unshare -p) なら $$ と異なり、そのとき /proc/$$ は「別の」プロセスを指す。
+    # 組み込みの "read" はシェル自身の中で動くので、/proc/self は (子ではなく) シェル自身になる。
+    # /proc/PID/status は 1 バイトずつの読み取りでも問題ない。
     _pp=''
     if [ -r /proc/self/status ]; then
       while IFS=': 	' read -r _k _v _r; do
@@ -457,7 +459,7 @@ init_base() {
     [ -r "$_p/vendor" ] || continue
     PCI_VENDORS="$PCI_VENDORS$(rd "$_p/vendor") "
   done
-  # Fora do Linux não há /proc: as mesmas variáveis vêm de mount, ps e sysctl
+  # Linux 以外には /proc がない: 同じ変数を mount、ps、sysctl から得る
   if [ "$OS_FAMILY" != linux ]; then
     MOUNTINFO=$(mount_to_mountinfo)
     PID1=$(ps -p 1 -o comm= 2>/dev/null | awk 'NF { print; exit }')
@@ -467,30 +469,30 @@ init_base() {
 }
 
 # =============================================================================
-# 1. Identidade e sessão
+# 1. 識別情報とセッション
 # =============================================================================
 proxy_env() {
   for _vn in http_proxy https_proxy ftp_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY FTP_PROXY ALL_PROXY NO_PROXY; do
     eval "_vv=\${$_vn:-}"
     [ -n "$_vv" ] || continue
     case $_vn in
-      no_proxy|NO_PROXY) printf '%s=(%s entradas); ' "$_vn" "$(printf '%s' "$_vv" | tr ',' '\n' | awk 'NF { n++ } END { print n + 0 }')" ;;
+      no_proxy|NO_PROXY) printf '%s=(%s 件); ' "$_vn" "$(printf '%s' "$_vv" | tr ',' '\n' | awk 'NF { n++ } END { print n + 0 }')" ;;
       *) printf '%s=%s; ' "$_vn" "$(printf '%s' "$_vv" | sed -e 's#//[^/@]*@#//***@#' -e 's#^[^/@:]*:[^/@]*@#***@#')" ;;
     esac
   done
 }
 
 probe_session() {
-  sec sessao "Identidade e sessão"
-  # id consulta o NSS (LDAP/SSSD): com o diretório fora do ar, pode demorar
+  sec sessao "識別情報とセッション"
+  # id は NSS (LDAP/SSSD) を参照する: ディレクトリサービスが落ちていると時間がかかりうる
   U_NAME=$(tmo id -un 2>/dev/null)
-  [ -n "$U_NAME" ] || U_NAME=${USER:-${LOGNAME:-desconhecido}}
+  [ -n "$U_NAME" ] || U_NAME=${USER:-${LOGNAME:-不明}}
   U_GID=$(id -g 2>/dev/null)
   U_GROUPS=$(tmo id -Gn 2>/dev/null)
-  kv usuario "Usuário efetivo" "$U_NAME (uid=$U_UID, gid=${U_GID:-?})"
-  kv grupos "Grupos" "$U_GROUPS"
+  kv usuario "実効ユーザー" "$U_NAME (uid=$U_UID, gid=${U_GID:-?})"
+  kv grupos "グループ" "$U_GROUPS"
   if [ -r "$SELF/status" ]; then
-    kvo uids "UIDs real/efetivo/salvo/fs" "$(awk '/^Uid:/ { print $2 "/" $3 "/" $4 "/" $5; exit }' "$SELF/status")"
+    kvo uids "UID 実/実効/保存/fs" "$(awk '/^Uid:/ { print $2 "/" $3 "/" $4 "/" $5; exit }' "$SELF/status")"
   fi
   _pw=''
   have getent && _pw=$(tmo getent passwd "$U_NAME" 2>/dev/null | head -n1)
@@ -498,88 +500,88 @@ probe_session() {
   U_HOME=$(printf '%s' "$_pw" | cut -d: -f6)
   _lsh=$(printf '%s' "$_pw" | cut -d: -f7)
   if [ "$OS_FAMILY" = darwin ] && have dscl; then
-    # no macOS as contas vivem no Directory Services; /etc/passwd só tem as de sistema
+    # macOS のアカウントは Directory Services にあり、/etc/passwd にはシステムアカウントしかない
     _dh=$(tmo dscl /Search -read "/Users/$U_NAME" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: *//p')
     _ds=$(tmo dscl /Search -read "/Users/$U_NAME" UserShell 2>/dev/null | sed -n 's/^UserShell: *//p')
     [ -n "$_dh" ] && U_HOME=$_dh
     [ -n "$_ds" ] && _lsh=$_ds
   fi
   [ -n "$U_HOME" ] || U_HOME=${HOME:-}
-  kv home "Home" "$U_HOME"
-  kvo shell_login "Shell de login" "$_lsh"
+  kv home "ホーム" "$U_HOME"
+  kvo shell_login "ログインシェル" "$_lsh"
   _exe=''
   have readlink && _exe=$(readlink "$SELF/exe" 2>/dev/null)
   [ -n "$_exe" ] || _exe=$(ps -p $$ -o comm= 2>/dev/null | awk 'NF { print; exit }')
-  kvo interpretador "Interpretador deste script" "$_exe"
+  kvo interpretador "実行シェル" "$_exe"
 
   SSH_CIP='' SSH_SIP='' SSH_SPORT=''
   if [ -n "${SSH_CONNECTION:-}" ]; then
     read -r SSH_CIP _cport SSH_SIP SSH_SPORT <<EOF
 $SSH_CONNECTION
 EOF
-    kv ssh "Sessão SSH" "cliente $SSH_CIP:$_cport -> servidor $SSH_SIP:$SSH_SPORT"
+    kv ssh "SSH セッション" "クライアント $SSH_CIP:$_cport -> サーバー $SSH_SIP:$SSH_SPORT"
   else
-    kv ssh "Sessão SSH" "não detectada (SSH_CONNECTION ausente)"
+    kv ssh "SSH セッション" "未検出 (SSH_CONNECTION なし)"
   fi
-  _tty=$(tty 2>/dev/null) || _tty="sem TTY"
-  kv tty "Terminal" "$_tty"
-  have who && kvo who_m "Origem (who -m)" "$(tmo who -m 2>/dev/null | head -n1)"
+  _tty=$(tty 2>/dev/null) || _tty="TTY なし"
+  kv tty "端末" "$_tty"
+  have who && kvo who_m "接続元 (who -m)" "$(tmo who -m 2>/dev/null | head -n1)"
   if [ -n "${SUDO_USER:-}" ]; then
-    kv sudo_user "Elevado via sudo" "sim: usuário original $SUDO_USER (variáveis de SSH podem ter sido descartadas)"
+    kv sudo_user "sudo による昇格" "あり: 元のユーザーは $SUDO_USER (SSH 関連の環境変数は破棄されている可能性がある)"
   fi
   _mux=''
   [ -n "${TMUX:-}" ] && _mux=tmux
   [ -n "${STY:-}" ] && _mux="${_mux:+$_mux, }screen"
-  kvo multiplexador "Multiplexador" "$_mux"
+  kvo multiplexador "端末マルチプレクサー" "$_mux"
   _ci=''
   for _vn in GITHUB_ACTIONS GITLAB_CI JENKINS_URL BUILDKITE CIRCLECI TRAVIS TF_BUILD DRONE CI; do
     eval "_vv=\${$_vn:-}"
     [ -n "$_vv" ] && _ci="${_ci:+$_ci }$_vn"
   done
-  kvo ci "Variáveis de CI" "$_ci"
+  kvo ci "CI の環境変数" "$_ci"
   if have who; then
     _wl=$(tmo who 2>/dev/null)
     _wn=$(printf '%s' "$_wl" | awk 'NF { n++ } END { print n + 0 }')
     _wu=$(printf '%s\n' "$_wl" | awk 'NF { print $1 }' | sort -u | tr '\n' ' ')
-    kv sessoes "Sessões abertas (who)" "$_wn${_wu:+ — usuários: $_wu}"
+    kv sessoes "ログイン中のセッション (who)" "$_wn${_wu:+ — ユーザー: $_wu}"
   fi
-  kv locale "Locale do usuário" "LANG=${ORIG_LANG:-(vazio)} LC_ALL=${ORIG_LC_ALL:-(vazio)}"
+  kv locale "ユーザーのロケール" "LANG=${ORIG_LANG:-(空)} LC_ALL=${ORIG_LC_ALL:-(空)}"
   kv umask "umask" "$(umask)"
-  kv cwd "Diretório atual" "$(pwd)"
-  kv path "PATH (original)" "$ORIG_PATH"
+  kv cwd "カレントディレクトリ" "$(pwd)"
+  kv path "PATH (元の値)" "$ORIG_PATH"
   _sens=$(awk 'BEGIN { for (k in ENVIRON) if (toupper(k) ~ /(TOKEN|SECRET|PASSW|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL)/) print k }' | sort | tr '\n' ' ')
-  kvo env_sensiveis "Env com nome sensível" "${_sens:+${_sens}(valores omitidos)}"
+  kvo env_sensiveis "機密らしい名前の環境変数" "${_sens:+${_sens}(値は非表示)}"
   PROXY_ENV=$(proxy_env)
-  kvo proxy "Proxy no ambiente" "${PROXY_ENV%; }"
+  kvo proxy "環境変数のプロキシ設定" "${PROXY_ENV%; }"
   endsec
 }
 
 # =============================================================================
-# 2. Sistema operacional (userland e kernel)
+# 2. オペレーティングシステム (ユーザーランドとカーネル)
 # =============================================================================
 osr_get() {
   sed -n "s/^$1=//p" "$OSR" 2>/dev/null | head -n1 |
     sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\\(.*\\)'\$/\\1/"
 }
 
-# O kernel é compartilhado entre host e containers: sua assinatura denuncia
-# quem o compilou — quase sempre a distribuição do HOST.
+# カーネルはホストとコンテナで共有される: そのシグネチャはビルドした者、
+# つまりほぼ常にホスト側のディストリビューションを示す。
 infer_kernel_vendor() {
   case $OS_FAMILY in
     darwin)
       _xnu=$(printf '%s' "$K_VER" | sed -n 's/.*root:\(xnu-[^/]*\).*/\1/p')
       printf 'Apple XNU%s' "${_xnu:+ ($_xnu)}"; return ;;
-    bsd) printf '%s (kernel do próprio sistema)' "$OS_KERNEL"; return ;;
-    windows-posix) printf 'Windows NT, visto através da camada %s' "${OS_KERNEL%%_*}"; return ;;
+    bsd) printf '%s (システム自身のカーネル)' "$OS_KERNEL"; return ;;
+    windows-posix) printf 'Windows NT (%s レイヤー越しに見たもの)' "${OS_KERNEL%%_*}"; return ;;
     unix|outro) printf '%s %s' "$OS_KERNEL" "$K_REL"; return ;;
   esac
   _lr=$(lower "$K_REL $PROC_VERSION")
   case $_lr in
-    *microsoft-standard*|*wsl2*) printf 'Microsoft (WSL2): host Windows'; return ;;
-    *-microsoft*) printf 'Microsoft (WSL1): host Windows'; return ;;
-    *linuxkit*) printf 'LinuxKit: VM do Docker Desktop (host macOS ou Windows)'; return ;;
-    *orbstack*) printf 'OrbStack: VM em host macOS'; return ;;
-    *"sun jan 10 15:06:54 pst 2016"*) printf 'gVisor: kernel emulado em espaço de usuário (versão fictícia)'; return ;;
+    *microsoft-standard*|*wsl2*) printf 'Microsoft (WSL2): ホストは Windows'; return ;;
+    *-microsoft*) printf 'Microsoft (WSL1): ホストは Windows'; return ;;
+    *linuxkit*) printf 'LinuxKit: Docker Desktop の VM (ホストは macOS または Windows)'; return ;;
+    *orbstack*) printf 'OrbStack: macOS ホスト上の VM'; return ;;
+    *"sun jan 10 15:06:54 pst 2016"*) printf 'gVisor: ユーザー空間でエミュレートされたカーネル (バージョンは架空)'; return ;;
     *-pve*) printf 'Proxmox VE'; return ;;
     *unraid*) printf 'Unraid'; return ;;
     *truenas*) printf 'TrueNAS SCALE'; return ;;
@@ -587,7 +589,7 @@ infer_kernel_vendor() {
   esac
   _el=$(printf '%s' "$K_REL" | sed -n 's/.*\.el\([0-9][0-9]*\)_\([0-9][0-9]*\).*/\1.\2/p')
   [ -n "$_el" ] || _el=$(printf '%s' "$K_REL" | sed -n 's/.*\.el\([0-9][0-9]*\).*/\1/p')
-  if [ -n "$_el" ]; then printf 'família Enterprise Linux %s (RHEL/Rocky/Alma/CentOS)' "$_el"; return; fi
+  if [ -n "$_el" ]; then printf 'Enterprise Linux %s 系 (RHEL/Rocky/Alma/CentOS)' "$_el"; return; fi
   _fc=$(printf '%s' "$K_REL" | sed -n 's/.*\.fc\([0-9][0-9]*\).*/\1/p')
   if [ -n "$_fc" ]; then printf 'Fedora %s' "$_fc"; return; fi
   case $_lr in
@@ -608,32 +610,32 @@ infer_kernel_vendor() {
     *gentoo*) printf 'Gentoo'; return ;;
     *android*) printf 'Android'; return ;;
   esac
-  printf 'indeterminada (kernel compilado sob medida ou sem assinatura de distribuição)'
+  printf '不明 (独自ビルドのカーネル、またはディストリビューションの署名なし)'
 }
 
 describe_taint() {
-  [ "$1" = 0 ] && { printf '0 (limpo)'; return; }
+  [ "$1" = 0 ] && { printf '0 (クリーン)'; return; }
   _d=''
-  [ $(( $1 & 1 )) -ne 0 ] && _d="$_d P=módulo proprietário;"
-  [ $(( $1 & 128 )) -ne 0 ] && _d="$_d D=kernel já sofreu OOPS;"
-  [ $(( $1 & 512 )) -ne 0 ] && _d="$_d W=warning do kernel;"
-  [ $(( $1 & 4096 )) -ne 0 ] && _d="$_d O=módulo fora da árvore;"
-  [ $(( $1 & 8192 )) -ne 0 ] && _d="$_d E=módulo não assinado;"
+  [ $(( $1 & 1 )) -ne 0 ] && _d="$_d P=プロプライエタリなモジュール;"
+  [ $(( $1 & 128 )) -ne 0 ] && _d="$_d D=カーネルで OOPS 発生済み;"
+  [ $(( $1 & 512 )) -ne 0 ] && _d="$_d W=カーネル警告;"
+  [ $(( $1 & 4096 )) -ne 0 ] && _d="$_d O=ツリー外モジュール;"
+  [ $(( $1 & 8192 )) -ne 0 ] && _d="$_d E=未署名モジュール;"
   [ $(( $1 & 32768 )) -ne 0 ] && _d="$_d K=livepatch;"
-  printf '%s (%s )' "$1" "${_d:- outros bits}"
+  printf '%s (%s )' "$1" "${_d:- その他のビット}"
 }
 
 detect_libc() {
   case $OS_FAMILY in
     darwin) printf 'libSystem (macOS)'; return ;;
-    bsd) printf 'libc do sistema base do %s' "$OS_KERNEL"; return ;;
+    bsd) printf '%s ベースシステムの libc' "$OS_KERNEL"; return ;;
   esac
   _g=$(getconf GNU_LIBC_VERSION 2>/dev/null)
   if [ -n "$_g" ]; then printf '%s' "$_g"; return; fi
   for _f in /lib/ld-musl-*.so.1 /usr/lib/ld-musl-*.so.1; do
     if [ -e "$_f" ]; then
       _m=$("$_f" 2>&1 </dev/null | sed -n 's/^Version \(.*\)$/\1/p' | head -n1)
-      printf 'musl %s' "${_m:-(versão n/d)}"; return
+      printf 'musl %s' "${_m:-(バージョン取得不可)}"; return
     fi
   done
   if have ldd; then
@@ -643,16 +645,16 @@ detect_libc() {
 }
 
 probe_os() {
-  sec sistema "Sistema operacional: userland e kernel"
+  sec sistema "オペレーティングシステム: ユーザーランドとカーネル"
   BSD_USERLAND=''
 
   OSR='' OS_PRETTY='' OS_ID='' _like='' _ver='' _code='' _send='' _variant=''
-  # TERRENO_OS_RELEASE: gancho para testes com sistemas simulados
+  # TERRENO_OS_RELEASE: 模擬システムでテストするためのフック
   for _f in ${TERRENO_OS_RELEASE:-} /etc/os-release /usr/lib/os-release; do
     if [ -r "$_f" ]; then OSR=$_f; break; fi
   done
-  # os-release é parseado, nunca executado com ".": numa imagem desconhecida
-  # ele é só um arquivo de texto qualquer.
+  # os-release は解析するだけで、"." で実行はしない: 未知のイメージでは
+  # ただのテキストファイルにすぎない。
   [ "$OS_FAMILY" = darwin ] && OSR=''
   if [ -n "$OSR" ]; then
     OS_PRETTY=$(osr_get PRETTY_NAME); OS_ID=$(osr_get ID); _like=$(osr_get ID_LIKE)
@@ -671,54 +673,54 @@ probe_os() {
       if have sw_vers; then OS_PRETTY="macOS $(sw_vers -productVersion 2>/dev/null) (build $(sw_vers -buildVersion 2>/dev/null))"; fi
       OS_ID=macos ;;
     FreeBSD|DragonFly)
-      # -u: userland instalado; -r: kernel em execução. Numa jail, o kernel é o do host.
+      # -u: インストール済みのユーザーランド、-r: 実行中のカーネル。jail 内ではカーネルはホストのもの。
       BSD_USERLAND=$(tmo freebsd-version -u 2>/dev/null)
       OS_PRETTY="$OS_KERNEL ${BSD_USERLAND:-$K_REL}"; OS_ID=$(lower "$OS_KERNEL") ;;
     OpenBSD|NetBSD)
       OS_PRETTY="$OS_KERNEL $K_REL"; OS_ID=$(lower "$OS_KERNEL") ;;
     MINGW*|MSYS*|CYGWIN*)
-      OS_PRETTY="Windows (camada POSIX: ${OS_KERNEL%%_*})"; OS_ID=windows ;;
+      OS_PRETTY="Windows (POSIX レイヤー: ${OS_KERNEL%%_*})"; OS_ID=windows ;;
   esac
-  [ -n "$OS_PRETTY" ] || OS_PRETTY="indeterminada (sem /etc/os-release)"
-  kv distro "Distribuição (userland)" "$OS_PRETTY"
+  [ -n "$OS_PRETTY" ] || OS_PRETTY="不明 (/etc/os-release なし)"
+  kv distro "ディストリビューション" "$OS_PRETTY"
   kvo id "ID (ID_LIKE)" "$OS_ID${_like:+ ($_like)}"
-  kvo versao "Versão" "$_ver${_code:+ ($_code)}"
-  [ "$OS_ID" = debian ] && [ -r /etc/debian_version ] && kv debian_version "Versão pontual (debian_version)" "$(rd /etc/debian_version)"
-  kvo variante "Variante" "$_variant"
-  kvo fim_suporte "Fim de suporte declarado" "$_send"
-  kv kernel "Kernel" "$OS_KERNEL $K_REL ($K_MACH)"
+  kvo versao "バージョン" "$_ver${_code:+ ($_code)}"
+  [ "$OS_ID" = debian ] && [ -r /etc/debian_version ] && kv debian_version "ポイント版 (debian_version)" "$(rd /etc/debian_version)"
+  kvo variante "バリアント" "$_variant"
+  kvo fim_suporte "公表されたサポート終了日" "$_send"
+  kv kernel "カーネル" "$OS_KERNEL $K_REL ($K_MACH)"
   if [ -n "${BSD_USERLAND:-}" ] && [ "$BSD_USERLAND" != "$K_REL" ]; then
-    kv userland_vs_kernel "Userland x kernel" "userland $BSD_USERLAND, kernel $K_REL (normal após atualização parcial, ou numa jail com userland próprio)"
+    kv userland_vs_kernel "ユーザーランドとカーネルの差" "ユーザーランド $BSD_USERLAND、カーネル $K_REL (部分的な更新の後、または独自のユーザーランドを持つ jail では正常)"
   fi
   [ "$OS_KERNEL" = OpenBSD ] && kvo kern_version "kern.version" "$(sc kern.version | head -n1)"
-  kvo kernel_build "Build (uname -v)" "$K_VER"
+  kvo kernel_build "ビルド (uname -v)" "$K_VER"
   kvo proc_version "/proc/version" "$PROC_VERSION"
   KV_INFER=$(infer_kernel_vendor)
-  kv kernel_origem "Origem do kernel (inferida)" "$KV_INFER"
+  kv kernel_origem "カーネルの提供元 (推定)" "$KV_INFER"
   if [ "$OS_FAMILY" = linux ]; then
-    kvo cmdline "Cmdline do kernel" "$(redact "$(rd /proc/cmdline)")"
+    kvo cmdline "カーネルのコマンドライン" "$(redact "$(rd /proc/cmdline)")"
     _t=$(rd /proc/sys/kernel/tainted)
-    if isnum "$_t"; then kv tainted "Kernel tainted" "$(describe_taint "$_t")"; fi
+    if isnum "$_t"; then kv tainted "カーネルの tainted 状態" "$(describe_taint "$_t")"; fi
   fi
   LIBC=$(detect_libc)
-  kv libc "Biblioteca C" "$LIBC"
+  kv libc "C ライブラリ" "$LIBC"
 
   case $MOUNTINFO in *hidepid=*) HIDEPID=1 ;; *) HIDEPID='' ;; esac
   if [ "$OS_KERNEL" = Linux ]; then
-    kv pid1 "PID 1 (init)" "${PID1:-ilegível}${PID1_CMD:+ — $(redact "$PID1_CMD")}"
+    kv pid1 "PID 1 (init)" "${PID1:-読み取り不可}${PID1_CMD:+ — $(redact "$PID1_CMD")}"
   else
     kvo pid1 "PID 1 (init)" "$PID1"
   fi
-  [ -n "$HIDEPID" ] && kv hidepid "/proc com hidepid" "sim: processos de outros usuários ficam invisíveis"
+  [ -n "$HIDEPID" ] && kv hidepid "/proc の hidepid" "有効: 他ユーザーのプロセスは見えない"
   if [ "$PID1" = systemd ] && have systemctl; then
     _sv=$(tmo systemctl --version 2>/dev/null | head -n1)
     _st=$(tmo systemctl is-system-running 2>/dev/null)
     _failed=$(tmo systemctl list-units --failed --no-legend --plain --no-pager 2>/dev/null | awk 'NF { n++ } END { print n + 0 }')
-    kv systemd "systemd" "$_sv — estado: ${_st:-?}; unidades em falha: $_failed"
+    kv systemd "systemd" "$_sv — 状態: ${_st:-?}; 失敗したユニット: $_failed"
     if isnum "$_failed" && [ "$_failed" -gt 0 ]; then
-      finding ATENCAO "systemd com $_failed unidade(s) em falha (veja: systemctl --failed)."
+      finding ATENCAO "systemd に失敗したユニットが $_failed 個ある (確認: systemctl --failed)。"
     fi
-    blk servicos "Serviços em execução" "$(tmo systemctl list-units --type=service --state=running --no-legend --plain --no-pager 2>/dev/null | awk '{ print $1 }')"
+    blk servicos "実行中のサービス" "$(tmo systemctl list-units --type=service --state=running --no-legend --plain --no-pager 2>/dev/null | awk '{ print $1 }')"
   fi
   _pm=''
   case $OS_FAMILY in
@@ -730,7 +732,7 @@ probe_os() {
   for _p in $_pml; do
     have "$_p" && _pm="${_pm:+$_pm }$_p"
   done
-  kv gerenciadores "Gerenciadores de pacotes" "$_pm"
+  kv gerenciadores "パッケージマネージャー" "$_pm"
   _cnt=''
   if [ "$OS_FAMILY" != linux ]; then :
   elif have dpkg-query; then _cnt="dpkg: $(tmo dpkg-query -f '.\n' -W 2>/dev/null | wc -l | tr -d ' ')"
@@ -740,7 +742,7 @@ probe_os() {
   fi
   if [ "$OS_FAMILY" != bsd ]; then :
   elif [ "$OS_KERNEL" = FreeBSD ] && have pkg && tmo pkg -N >/dev/null 2>&1; then
-    # "pkg -N" não inicializa o pkg; "pkg info" sem ele ofereceria instalar o pkg
+    # "pkg -N" は pkg を初期化しない。これなしの "pkg info" は pkg 自体のインストールを促してしまう
     _cnt="pkg: $(tmo pkg info -q 2>/dev/null | wc -l | tr -d ' ')"
   elif have pkg_info; then _cnt="pkg_info: $(tmo pkg_info 2>/dev/null | wc -l | tr -d ' ')"
   fi
@@ -748,40 +750,40 @@ probe_os() {
     for _cel in /opt/homebrew/Cellar /usr/local/Cellar; do
       [ -d "$_cel" ] || continue
       set -- "$_cel"/*
-      [ -e "$1" ] && _cnt="${_cnt:+$_cnt; }Homebrew: $# fórmula(s) em $_cel"
+      [ -e "$1" ] && _cnt="${_cnt:+$_cnt; }Homebrew: $_cel に formula $# 個"
     done
   fi
-  kvo pacotes "Pacotes instalados" "$_cnt"
+  kvo pacotes "インストール済みパッケージ数" "$_cnt"
   endsec
 }
 
 # =============================================================================
-# 3. Isolamento: containers, virtualização e o "SO real"
-#    Containers: cada sinal tem peso; veredito só com escore >= 3. Marcadores
-#    isolados (/.dockerenv, /run/systemd/container) podem ser resíduos de uma
-#    imagem convertida em disco de VM — e enganam ferramentas ingênuas.
+# 3. 隔離: コンテナ、仮想化、そして「実 OS」
+#    コンテナ: シグナルごとに重みを持ち、スコア >= 3 のときだけ判定する。単独のマーカー
+#    (/.dockerenv、/run/systemd/container) は、VM ディスクに変換されたイメージの残骸で
+#    ありうる — しかも素朴なツールはこれに騙される。
 # =============================================================================
-ct_sig() {  # ct_sig PESO "evidência" [motor]
+ct_sig() {  # ct_sig 重み "根拠" [エンジン]
   CT_SCORE=$(( CT_SCORE + $1 ))
-  case $1 in -*) _cl='contra' ;; 1) _cl='fraco' ;; 2) _cl='médio' ;; *) _cl='forte' ;; esac
+  case $1 in -*) _cl='否定' ;; 1) _cl='弱' ;; 2) _cl='中' ;; *) _cl='強' ;; esac
   CT_EV="$CT_EV- [$_cl] $2$NL"
   if [ -n "${3:-}" ] && [ "$1" -gt "$CT_ENG_W" ]; then CT_ENG=$3; CT_ENG_W=$1; fi
 }
 vm_sig()    { VM_EV="$VM_EV- $1$NL"; if [ -n "${2:-}" ] && [ -z "$VM" ]; then VM=$2; fi; }
-phys_sig()  { VM_EV="$VM_EV- [físico] $1$NL"; }
+phys_sig()  { VM_EV="$VM_EV- [物理] $1$NL"; }
 chain_add() { ISO_CHAIN="${ISO_CHAIN:+$ISO_CHAIN -> }$1"; }
 
 chassis_name() {
   case $1 in
-    1) printf 'outro (comum em VMs)' ;; 2) printf 'desconhecido' ;;
-    3|4|5|6|7|15|16|24|35|36) printf 'desktop' ;;
-    8|9|10|14|30|31|32) printf 'notebook/portátil' ;;
-    11) printf 'handheld' ;; 13) printf 'all-in-one' ;;
-    12|18|19|20|21|22) printf 'expansão/periférico/RAID' ;;
-    17) printf 'servidor (main server chassis)' ;; 23) printf 'servidor de rack' ;;
-    25) printf 'chassi multissistema' ;; 26|27) printf 'CompactPCI/ATCA (telecom)' ;;
-    28|29) printf 'blade' ;; 33) printf 'gateway IoT' ;; 34) printf 'PC embarcado' ;;
-    '') ;; *) printf 'tipo %s' "$1" ;;
+    1) printf 'その他 (VM でよく見られる)' ;; 2) printf '不明' ;;
+    3|4|5|6|7|15|16|24|35|36) printf 'デスクトップ' ;;
+    8|9|10|14|30|31|32) printf 'ノート PC/ポータブル' ;;
+    11) printf 'ハンドヘルド' ;; 13) printf 'オールインワン' ;;
+    12|18|19|20|21|22) printf '拡張シャーシ/周辺機器/RAID' ;;
+    17) printf 'サーバー (main server chassis)' ;; 23) printf 'ラックマウントサーバー' ;;
+    25) printf 'マルチシステムシャーシ' ;; 26|27) printf 'CompactPCI/ATCA (通信機器)' ;;
+    28|29) printf 'ブレード' ;; 33) printf 'IoT ゲートウェイ' ;; 34) printf '組み込み PC' ;;
+    '') ;; *) printf 'タイプ %s' "$1" ;;
   esac
 }
 
@@ -789,12 +791,12 @@ secure_boot() {
   _sbf=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
   [ -r "$_sbf" ] || return 0
   _sbv=$(od -An -tu1 "$_sbf" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) v = $i } END { print v }')
-  case $_sbv in 1) printf 'ativo' ;; 0) printf 'inativo' ;; esac
+  case $_sbv in 1) printf '有効' ;; 0) printf '無効' ;; esac
 }
 
-# Classifica uma string DMI/SMBIOS em minúsculas: provedor de nuvem (CLOUD),
-# hipervisor (DMI_VIRT) e fabricante de hardware físico (DMI_PHYS=1).
-# Compartilhada pelo Linux (/sys/class/dmi) e pelos BSDs (kenv/sysctl).
+# 小文字化した DMI/SMBIOS 文字列を分類する: クラウド事業者 (CLOUD)、
+# ハイパーバイザー (DMI_VIRT)、物理ハードウェアのメーカー (DMI_PHYS=1)。
+# Linux (/sys/class/dmi) と BSD (kenv/sysctl) で共用。
 dmi_classify() {
   CLOUD='' DMI_VIRT='' DMI_PHYS=''
   case $1 in
@@ -812,7 +814,7 @@ dmi_classify() {
     *upcloud*) CLOUD="UpCloud" ;;
     *exoscale*) CLOUD="Exoscale" ;;
     *sakura*) CLOUD="Sakura Cloud" ;;
-    *openstack*) CLOUD="OpenStack (nuvem pública ou privada)" ;;
+    *openstack*) CLOUD="OpenStack (パブリックまたはプライベートクラウド)" ;;
   esac
   case $1 in
     *vmware*) DMI_VIRT=vmware ;;
@@ -846,22 +848,22 @@ EOF
   case $OS_FAMILY in
     darwin)
       _hwm=$(sc hw.model)
-      case $_hwm in VirtualMac*) vm_sig "hw.model = $_hwm (Mac virtual do Virtualization.framework)" apple-virtualization ;; esac
-      [ "$(sc kern.hv_vmm_present)" = 1 ] && vm_sig "kern.hv_vmm_present = 1: este macOS roda como convidado de um hipervisor" hipervisor
-      hasf hypervisor && vm_sig "CPU anuncia VMM em machdep.cpu.features: há um hipervisor abaixo" hipervisor
-      [ "$(sc sysctl.proc_translated)" = 1 ] && EMU="Rosetta 2: este shell é x86_64 traduzido numa CPU Apple Silicon"
-      if [ -z "$VM" ] && [ -n "$_hwm" ]; then HW_PHYS="Mac $_hwm"; phys_sig "hw.model = $_hwm (Mac físico)"; fi ;;
+      case $_hwm in VirtualMac*) vm_sig "hw.model = $_hwm (Virtualization.framework の仮想 Mac)" apple-virtualization ;; esac
+      [ "$(sc kern.hv_vmm_present)" = 1 ] && vm_sig "kern.hv_vmm_present = 1: この macOS はハイパーバイザーのゲストとして動作中" hipervisor
+      hasf hypervisor && vm_sig "CPU が machdep.cpu.features で VMM を通知: 下位にハイパーバイザーがある" hipervisor
+      [ "$(sc sysctl.proc_translated)" = 1 ] && EMU="Rosetta 2: このシェルは Apple Silicon CPU 上で変換実行される x86_64"
+      if [ -z "$VM" ] && [ -n "$_hwm" ]; then HW_PHYS="Mac $_hwm"; phys_sig "hw.model = $_hwm (物理 Mac)"; fi ;;
     bsd)
       if [ "$(sc security.jail.jailed)" = 1 ]; then
-        ct_sig 5 "security.jail.jailed = 1: este processo roda dentro de uma jail" "jail do $OS_KERNEL"
-        [ "$(sc security.jail.vnet)" = 1 ] && CT_EV="$CT_EV    a jail tem pilha de rede própria (VNET)$NL"
+        ct_sig 5 "security.jail.jailed = 1: このプロセスは jail 内で動作中" "$OS_KERNEL の jail"
+        [ "$(sc security.jail.vnet)" = 1 ] && CT_EV="$CT_EV    jail は独自のネットワークスタック (VNET) を持つ$NL"
       fi
       _vg=$(sc kern.vm_guest)
       case $_vg in ''|none) ;; *) vm_sig "kern.vm_guest = $_vg" "$_vg" ;; esac
-      hasf hypervisor && vm_sig "CPU anuncia a flag HV no dmesg de boot: há um hipervisor abaixo" hipervisor
+      hasf hypervisor && vm_sig "起動時の dmesg で CPU が HV フラグを通知: 下位にハイパーバイザーがある" hipervisor
       if [ -r "$DMESG_BOOT" ]; then
         _hvl=$(grep -E '^Hypervisor:|^pvbus[0-9]* at ' "$DMESG_BOOT" | head -n1)
-        [ -n "$_hvl" ] && vm_sig "dmesg de boot: $_hvl" hipervisor
+        [ -n "$_hvl" ] && vm_sig "起動時の dmesg: $_hvl" hipervisor
       fi
       D_VEND='' D_PROD='' D_BIOSV=''
       case $OS_KERNEL in
@@ -873,49 +875,49 @@ EOF
       esac
       dmi_classify "$(lower "$D_VEND / $D_PROD / $D_BIOSV")"
       [ -n "$DMI_VIRT" ] && vm_sig "SMBIOS: '$D_VEND' / '$D_PROD' -> $DMI_VIRT" "$DMI_VIRT"
-      [ -n "$CLOUD" ] && vm_sig "SMBIOS indica o provedor: $CLOUD"
-      if [ -n "$DMI_PHYS" ] && [ -z "$VM" ]; then HW_PHYS="$D_VEND $D_PROD"; phys_sig "SMBIOS de fabricante de hardware: $D_VEND / $D_PROD"; fi ;;
+      [ -n "$CLOUD" ] && vm_sig "SMBIOS が示す事業者: $CLOUD"
+      if [ -n "$DMI_PHYS" ] && [ -z "$VM" ]; then HW_PHYS="$D_VEND $D_PROD"; phys_sig "ハードウェアメーカーの SMBIOS: $D_VEND / $D_PROD"; fi ;;
   esac
-  [ "$CT_SCORE" -ge 3 ] && { CT=$CT_ENG; CT_CONF=alta; }
-  [ -n "$EMU" ] && finding ATENCAO "Emulação de arquitetura: $EMU. Desempenho menor e instruções podem faltar."
+  [ "$CT_SCORE" -ge 3 ] && { CT=$CT_ENG; CT_CONF=高; }
+  [ -n "$EMU" ] && finding ATENCAO "アーキテクチャのエミュレーション: $EMU。性能が低下し、一部の命令が使えない可能性がある。"
   [ -n "$CT" ] && chain_add "$CT"
-  [ -n "$VM" ] && VM_DESC="$VM${CLOUD:+ em $CLOUD}"
+  [ -n "$VM" ] && VM_DESC="$VM${CLOUD:+ ($CLOUD 上)}"
   if [ -n "$VM_DESC" ]; then chain_add "VM $VM_DESC"
-  elif [ -n "$CLOUD" ]; then chain_add "$CLOUD sem hipervisor visível (instância bare metal?)"
-  elif [ -n "$HW_PHYS" ]; then chain_add "bare metal: $HW_PHYS"
-  elif [ "$OS_FAMILY" = windows-posix ]; then chain_add "camada POSIX ($OS_KERNEL) sobre Windows"
-  else chain_add "hardware não identificado"
+  elif [ -n "$CLOUD" ]; then chain_add "$CLOUD (ハイパーバイザーが見えない: ベアメタルインスタンス?)"
+  elif [ -n "$HW_PHYS" ]; then chain_add "ベアメタル: $HW_PHYS"
+  elif [ "$OS_FAMILY" = windows-posix ]; then chain_add "Windows 上の POSIX レイヤー ($OS_KERNEL)"
+  else chain_add "ハードウェア特定不能"
   fi
   if [ "$OS_FAMILY" = windows-posix ]; then
-    HOST_OS="Windows (visto pela camada ${OS_KERNEL%%_*}; para medir o Windows de fato, use terreno.ps1)"; HOST_CONF=alta
+    HOST_OS="Windows (${OS_KERNEL%%_*} レイヤー越しの観測。Windows 自体の計測には terreno.ps1 を使う)"; HOST_CONF=高
   elif [ -n "$CT" ]; then
-    HOST_OS="$OS_KERNEL $K_REL: o kernel é do host e é compartilhado com a jail (userland da jail: ${BSD_USERLAND:-?})"; HOST_CONF=alta
+    HOST_OS="$OS_KERNEL $K_REL: カーネルはホストのもので jail と共有 (jail のユーザーランド: ${BSD_USERLAND:-?})"; HOST_CONF=高
   elif [ -n "$VM_DESC" ]; then
-    HOST_OS="$OS_PRETTY é o SO real desta VM; o host físico (hipervisor) não é observável daqui"; HOST_CONF=alta
+    HOST_OS="$OS_PRETTY がこの VM の実 OS。物理ホスト (ハイパーバイザー) はここからは観測できない"; HOST_CONF=高
   else
-    HOST_OS="$OS_PRETTY (sem jail nem VM detectadas)"
-    case $OS_FAMILY in darwin|bsd) HOST_CONF=alta ;; *) HOST_CONF=média ;; esac
+    HOST_OS="$OS_PRETTY (jail も VM も未検出)"
+    case $OS_FAMILY in darwin|bsd) HOST_CONF=高 ;; *) HOST_CONF=中 ;; esac
   fi
-  kv cadeia "Cadeia de isolamento" "$ISO_CHAIN"
-  kv so_real "SO real do host (inferência)" "$HOST_OS"
-  kv confianca "Confiança da inferência" "$HOST_CONF"
-  [ "$OS_FAMILY" = bsd ] && kv container "Jail" "${CT:-não (security.jail.jailed = 0)}"
-  kv virtualizacao "Virtualização" "${VM_DESC:-não detectada}"
-  kvo nuvem "Provedor de nuvem (SMBIOS)" "$CLOUD"
-  kvo emulacao "Emulação de arquitetura" "$EMU"
-  kvo modelo "Modelo (hw.model)" "$_hwm"
-  [ "$OS_FAMILY" = bsd ] && kvo dmi "SMBIOS: fabricante / produto" "${D_VEND:+$D_VEND / $D_PROD}"
+  kv cadeia "隔離の階層" "$ISO_CHAIN"
+  kv so_real "ホストの実 OS (推定)" "$HOST_OS"
+  kv confianca "推定の確信度" "$HOST_CONF"
+  [ "$OS_FAMILY" = bsd ] && kv container "Jail" "${CT:-なし (security.jail.jailed = 0)}"
+  kv virtualizacao "仮想化" "${VM_DESC:-未検出}"
+  kvo nuvem "クラウド事業者 (SMBIOS)" "$CLOUD"
+  kvo emulacao "アーキテクチャのエミュレーション" "$EMU"
+  kvo modelo "モデル (hw.model)" "$_hwm"
+  [ "$OS_FAMILY" = bsd ] && kvo dmi "SMBIOS: メーカー / 製品" "${D_VEND:+$D_VEND / $D_PROD}"
   case $OS_FAMILY in
-    darwin) kv nota "Nota" "o macOS não tem containers nativos: containers Linux rodam numa VM (Docker Desktop, Colima, OrbStack)" ;;
-    bsd) kv nota "Nota" "no BSD o isolamento é a jail (FreeBSD) ou chroot; namespaces e cgroups são do Linux" ;;
-    *) kv nota "Nota" "sem coletor dedicado para $OS_KERNEL: namespaces, cgroups e DMI são do Linux" ;;
+    darwin) kv nota "注記" "macOS にはネイティブのコンテナがない: Linux コンテナは VM (Docker Desktop、Colima、OrbStack) 内で動く" ;;
+    bsd) kv nota "注記" "BSD での隔離は jail (FreeBSD) または chroot。namespace と cgroups は Linux の機能" ;;
+    *) kv nota "注記" "$OS_KERNEL 専用のコレクターはない: namespace、cgroups、DMI は Linux の機能" ;;
   esac
-  [ -n "$CT_EV" ] && blk evid_container "Evidências de jail [peso]" "$CT_EV"
-  blk evid_vm "Evidências de virtualização/hardware" "$VM_EV"
+  [ -n "$CT_EV" ] && blk evid_container "jail の根拠 [重み]" "$CT_EV"
+  blk evid_vm "仮想化/ハードウェアの根拠" "$VM_EV"
 }
 
 probe_isolation() {
-  sec isolamento "Isolamento: containers, virtualização e o SO real"
+  sec isolamento "隔離: コンテナ、仮想化、実 OS"
   CT='' CT_ENG='' CT_ENG_W=0 CT_SCORE=0 CT_EV='' CT_ID='' CT_CONF='' K8S='' K8S_NS=''
   VM='' VM_EV='' VM_DETAIL='' VM_DESC='' HV_FLAG='' CLOUD='' SANDBOX='' WSL='' WIN_VER=''
   EMU='' HW_PHYS='' USERNS=0 UIDMAP='' NO_DMI=0 ISO_CHAIN='' HOST_OS='' HOST_CONF=''
@@ -926,72 +928,72 @@ probe_isolation() {
     return 0
   fi
 
-  # --- WSL, gVisor, Kata, microVMs, VMs de Docker Desktop ---
+  # --- WSL、gVisor、Kata、microVM、Docker Desktop の VM ---
   case $(lower "$K_REL") in
     *microsoft-standard*|*wsl2*) WSL=2 ;;
     *microsoft*) WSL=1 ;;
   esac
   [ -z "$WSL" ] && [ -n "${WSL_DISTRO_NAME:-}" ] && WSL=2
   if [ -n "$WSL" ]; then
-    vm_sig "kernel '$K_REL' é da Microsoft: WSL$WSL (distro: ${WSL_DISTRO_NAME:-?})"
+    vm_sig "カーネル '$K_REL' は Microsoft 製: WSL$WSL (ディストリビューション: ${WSL_DISTRO_NAME:-?})"
     if have cmd.exe; then
       WIN_VER=$(cd /mnt/c 2>/dev/null || true; tmo cmd.exe /c ver 2>/dev/null | tr -d '\r' | sed -n 's/.*\[\(.*\)\].*/\1/p' | head -n1)
     fi
   fi
   case $(lower "$PROC_VERSION $K_VER") in
-    *"sun jan 10 15:06:54 pst 2016"*) SANDBOX=gVisor; ct_sig 4 "assinatura do gVisor em /proc/version (kernel emulado)" "gVisor (runsc)" ;;
+    *"sun jan 10 15:06:54 pst 2016"*) SANDBOX=gVisor; ct_sig 4 "/proc/version に gVisor のシグネチャ (エミュレートされたカーネル)" "gVisor (runsc)" ;;
   esac
   if [ -z "$SANDBOX" ] && have dmesg; then
     case $(tmo dmesg 2>/dev/null | head -n 30) in
-      *gVisor*) SANDBOX=gVisor; ct_sig 4 "dmesg menciona gVisor" "gVisor (runsc)" ;;
+      *gVisor*) SANDBOX=gVisor; ct_sig 4 "dmesg に gVisor の記述" "gVisor (runsc)" ;;
     esac
   fi
   _kcmd=$(rd /proc/cmdline)
-  case $_kcmd in *kata*) SANDBOX=${SANDBOX:-Kata Containers}; vm_sig "cmdline do kernel menciona kata: container dentro de microVM (Kata)" ;; esac
-  case "$_kcmd $PID1_CMD" in *firecracker*) VM_DETAIL="Firecracker (microVM sobre KVM)"; vm_sig "cmdline do kernel/PID 1 mencionam firecracker" ;; esac
-  case $_kcmd in *virtio_mmio.device=*) VM_DETAIL=${VM_DETAIL:-"microVM com virtio-mmio (Firecracker/Cloud Hypervisor)"}; vm_sig "dispositivos virtio-mmio na cmdline do kernel" ;; esac
+  case $_kcmd in *kata*) SANDBOX=${SANDBOX:-Kata Containers}; vm_sig "カーネルの cmdline に kata の記述: microVM 内のコンテナ (Kata)" ;; esac
+  case "$_kcmd $PID1_CMD" in *firecracker*) VM_DETAIL="Firecracker (KVM 上の microVM)"; vm_sig "カーネル/PID 1 の cmdline に firecracker の記述" ;; esac
+  case $_kcmd in *virtio_mmio.device=*) VM_DETAIL=${VM_DETAIL:-"virtio-mmio を使う microVM (Firecracker/Cloud Hypervisor)"}; vm_sig "カーネルの cmdline に virtio-mmio デバイス" ;; esac
   case $(lower "$K_REL") in
-    *linuxkit*) vm_sig "kernel LinuxKit: VM do Docker Desktop (host macOS ou Windows)" docker-desktop ;;
-    *orbstack*) vm_sig "kernel do OrbStack: VM em host macOS" orbstack ;;
+    *linuxkit*) vm_sig "LinuxKit カーネル: Docker Desktop の VM (ホストは macOS または Windows)" docker-desktop ;;
+    *orbstack*) vm_sig "OrbStack のカーネル: macOS ホスト上の VM" orbstack ;;
   esac
 
-  # --- Marcadores de container ---
-  [ -f /.dockerenv ] && ct_sig 2 "/.dockerenv existe (marcador do Docker; pode ser resíduo de imagem)" docker
+  # --- コンテナのマーカー ---
+  [ -f /.dockerenv ] && ct_sig 2 "/.dockerenv が存在 (Docker のマーカー。イメージの残骸の可能性あり)" docker
   if [ -f /run/.containerenv ]; then
-    ct_sig 3 "/run/.containerenv existe (Podman/Buildah/CRI-O)" podman
+    ct_sig 3 "/run/.containerenv が存在 (Podman/Buildah/CRI-O)" podman
     _ce=$(grep -E '^(engine|name|image|rootless)=' /run/.containerenv 2>/dev/null | tr '\n' ' ')
     [ -n "$_ce" ] && CT_EV="$CT_EV    containerenv: $_ce$NL"
   fi
   _scm=$(rd /run/systemd/container)
-  [ -n "$_scm" ] && ct_sig 1 "/run/systemd/container = '$_scm' (marcador; pode ser resíduo da imagem)" "$_scm"
+  [ -n "$_scm" ] && ct_sig 1 "/run/systemd/container = '$_scm' (マーカー。イメージの残骸の可能性あり)" "$_scm"
   _hcm=$(rd /run/host/container-manager)
   [ -n "$_hcm" ] && ct_sig 2 "/run/host/container-manager = '$_hcm'" "$_hcm"
   if [ -n "${container:-}" ]; then
-    ct_sig 2 "variável container=$container no ambiente" "$container"
+    ct_sig 2 "環境変数 container=$container" "$container"
   else
     _p1c=''
     [ -r /proc/1/environ ] && _p1c=$(tr '\000' '\n' 2>/dev/null </proc/1/environ | sed -n 's/^container=//p' | head -n1)
-    [ -n "$_p1c" ] && ct_sig 3 "PID 1 iniciado com container=$_p1c (definido pelo runtime)" "$_p1c"
+    [ -n "$_p1c" ] && ct_sig 3 "PID 1 が container=$_p1c で起動 (ランタイムが設定)" "$_p1c"
   fi
   if [ -n "${KUBERNETES_SERVICE_HOST:-}" ] || [ -d /var/run/secrets/kubernetes.io ]; then
     K8S=1
-    if [ -d /var/run/secrets/kubernetes.io/serviceaccount ]; then _sa=sim; else _sa=não; fi
-    ct_sig 3 "Kubernetes: KUBERNETES_SERVICE_HOST=${KUBERNETES_SERVICE_HOST:-(vazio)}; serviceaccount montada: $_sa" kubernetes
+    if [ -d /var/run/secrets/kubernetes.io/serviceaccount ]; then _sa=あり; else _sa=なし; fi
+    ct_sig 3 "Kubernetes: KUBERNETES_SERVICE_HOST=${KUBERNETES_SERVICE_HOST:-(空)}; serviceaccount のマウント: $_sa" kubernetes
     K8S_NS=$(rd /var/run/secrets/kubernetes.io/serviceaccount/namespace)
   fi
   case $CG_SELF in
-    *kubepods*) K8S=1; ct_sig 3 "cgroup do processo sob kubepods (pod Kubernetes)" kubernetes ;;
-    *docker*) ct_sig 3 "cgroup do processo menciona docker" docker ;;
-    *libpod*) ct_sig 3 "cgroup do processo menciona libpod (Podman)" podman ;;
-    *crio-*) ct_sig 3 "cgroup do processo menciona crio (CRI-O)" cri-o ;;
-    */lxc*|*lxc.payload*) ct_sig 3 "cgroup do processo sob lxc" lxc ;;
-    *machine.slice*) ct_sig 1 "cgroup em machine.slice (systemd-nspawn/Podman/libvirt)" ;;
+    *kubepods*) K8S=1; ct_sig 3 "プロセスの cgroup が kubepods 配下 (Kubernetes の Pod)" kubernetes ;;
+    *docker*) ct_sig 3 "プロセスの cgroup に docker の記述" docker ;;
+    *libpod*) ct_sig 3 "プロセスの cgroup に libpod (Podman) の記述" podman ;;
+    *crio-*) ct_sig 3 "プロセスの cgroup に crio (CRI-O) の記述" cri-o ;;
+    */lxc*|*lxc.payload*) ct_sig 3 "プロセスの cgroup が lxc 配下" lxc ;;
+    *machine.slice*) ct_sig 1 "cgroup が machine.slice 配下 (systemd-nspawn/Podman/libvirt)" ;;
   esac
-  case $CG_SELF in '0::/') ct_sig 1 "cgroup v2 do processo é '/': namespace de cgroup próprio (comum em containers)" ;; esac
+  case $CG_SELF in '0::/') ct_sig 1 "プロセスの cgroup v2 が '/': 独自の cgroup 名前空間 (コンテナで一般的)" ;; esac
 
-  # --- Sistema de arquivos raiz ---
-  # campos do mountinfo nunca têm espaço (o kernel os escapa como \040); "|" é
-  # evitado de propósito: no mksh ele é metacaractere dentro de ${var%%padrão}
+  # --- ルートファイルシステム ---
+  # mountinfo のフィールドには空白が入らない (カーネルが \040 にエスケープする)。"|" は
+  # 意図的に避けている: mksh では ${var%%パターン} 内でメタ文字になるため
   _root=$(printf '%s\n' "$MOUNTINFO" | awk '$5 == "/" { for (i = 7; i <= NF; i++) if ($i == "-") { r = $(i + 1) " " $(i + 2) " " $(i + 3); break } } END { print r }')
   read -r ROOT_FST ROOT_SRC _rso <<EOF
 $_root
@@ -999,62 +1001,62 @@ EOF
   case $ROOT_FST in
     overlay|aufs|fuse-overlayfs|fuse.fuse-overlayfs)
       case $_rso in
-        */var/lib/docker/*) ct_sig 4 "raiz (/) é $ROOT_FST com camadas em /var/lib/docker" docker ;;
-        */containers/storage/*) ct_sig 4 "raiz (/) é $ROOT_FST com camadas em containers/storage (Podman/CRI-O)" podman ;;
-        */rancher/k3s/*) K8S=1; ct_sig 4 "raiz (/) é $ROOT_FST com camadas do k3s" containerd ;;
-        */containerd/*) ct_sig 3 "raiz (/) é $ROOT_FST com camadas do containerd" containerd ;;
-        *) ct_sig 1 "raiz (/) é $ROOT_FST (típico de container, mas também de live-CD)" ;;
+        */var/lib/docker/*) ct_sig 4 "ルート (/) は /var/lib/docker にレイヤーを持つ $ROOT_FST" docker ;;
+        */containers/storage/*) ct_sig 4 "ルート (/) は containers/storage にレイヤーを持つ $ROOT_FST (Podman/CRI-O)" podman ;;
+        */rancher/k3s/*) K8S=1; ct_sig 4 "ルート (/) は k3s のレイヤーを持つ $ROOT_FST" containerd ;;
+        */containerd/*) ct_sig 3 "ルート (/) は containerd のレイヤーを持つ $ROOT_FST" containerd ;;
+        *) ct_sig 1 "ルート (/) は $ROOT_FST (コンテナに典型的だが live CD でも同様)" ;;
       esac ;;
     ext2|ext3|ext4|xfs|btrfs|f2fs)
       case $ROOT_SRC in
         */docker*) ;;
-        /dev/*) ct_sig -1 "raiz (/) é $ROOT_FST direto no dispositivo $ROOT_SRC (padrão de VM/host)" ;;
+        /dev/*) ct_sig -1 "ルート (/) はデバイス $ROOT_SRC 上に直接置かれた $ROOT_FST (VM/ホストの典型)" ;;
       esac ;;
   esac
-  case $ROOT_SRC in *subvol-*-disk-*) ct_sig 3 "raiz em subvolume ZFS no padrão do Proxmox (CT LXC)" lxc ;; esac
+  case $ROOT_SRC in *subvol-*-disk-*) ct_sig 3 "ルートが Proxmox 形式の ZFS サブボリューム (LXC コンテナ)" lxc ;; esac
 
-  # --- Arquivos injetados por runtimes (bind mounts) ---
+  # --- ランタイムが注入したファイル (バインドマウント) ---
   _bind=$(printf '%s\n' "$MOUNTINFO" | awk '$5 == "/etc/hostname" || $5 == "/etc/hosts" || $5 == "/etc/resolv.conf" { print $4 }')
   if [ -n "$_bind" ]; then
     case $_bind in
-      */overlay-containers/*|*/libpod/*) ct_sig 4 "/etc/hosts|hostname injetados pelo Podman" podman ;;
-      */docker/containers/*) ct_sig 4 "/etc/hosts|hostname|resolv.conf injetados de /var/lib/docker/containers/<id>" docker ;;
-      */kubelet/pods/*|*/sandboxes/*) K8S=1; ct_sig 4 "/etc/hosts|hostname injetados pelo kubelet/CRI" kubernetes ;;
-      */containers/*) ct_sig 3 "/etc/hosts|hostname injetados de containers/<id>" docker ;;
-      *) ct_sig 2 "/etc/hosts|hostname|resolv.conf são bind-mounts (injetados por um runtime)" ;;
+      */overlay-containers/*|*/libpod/*) ct_sig 4 "/etc/hosts|hostname を Podman が注入" podman ;;
+      */docker/containers/*) ct_sig 4 "/etc/hosts|hostname|resolv.conf を /var/lib/docker/containers/<id> から注入" docker ;;
+      */kubelet/pods/*|*/sandboxes/*) K8S=1; ct_sig 4 "/etc/hosts|hostname を kubelet/CRI が注入" kubernetes ;;
+      */containers/*) ct_sig 3 "/etc/hosts|hostname を containers/<id> から注入" docker ;;
+      *) ct_sig 2 "/etc/hosts|hostname|resolv.conf がバインドマウント (ランタイムが注入)" ;;
     esac
     CT_ID=$(printf '%s\n' "$_bind" | sed -n -e 's#.*containers/\([0-9a-f]\{64\}\)/.*#\1#p' -e 's#.*sandboxes/\([0-9a-f]\{64\}\)/.*#\1#p' | head -n1)
   fi
-  case $MOUNTINFO in *fuse.lxcfs*) ct_sig 2 "lxcfs montado: /proc virtualizado (LXC/LXD/Incus)" lxc ;; esac
-  [ -S /dev/lxd/sock ] && ct_sig 4 "/dev/lxd/sock existe (container LXD/Incus)" lxd
-  if [ -d /proc/vz ] && [ ! -d /proc/bc ]; then ct_sig 4 "/proc/vz sem /proc/bc (container OpenVZ/Virtuozzo)" openvz; fi
+  case $MOUNTINFO in *fuse.lxcfs*) ct_sig 2 "lxcfs がマウント済み: 仮想化された /proc (LXC/LXD/Incus)" lxc ;; esac
+  [ -S /dev/lxd/sock ] && ct_sig 4 "/dev/lxd/sock が存在 (LXD/Incus のコンテナ)" lxd
+  if [ -d /proc/vz ] && [ ! -d /proc/bc ]; then ct_sig 4 "/proc/vz があり /proc/bc がない (OpenVZ/Virtuozzo のコンテナ)" openvz; fi
   if [ -n "${APPTAINER_CONTAINER:-}${SINGULARITY_CONTAINER:-}" ] || [ -d /.singularity.d ]; then
     ct_sig 4 "Apptainer/Singularity (${APPTAINER_CONTAINER:-${SINGULARITY_CONTAINER:-/.singularity.d}})" apptainer
   fi
 
-  # --- PID 1, ptrace e user namespace ---
+  # --- PID 1、ptrace、ユーザー名前空間 ---
   case $PID1 in
-    tini|docker-init|dumb-init|catatonit|pause|supervisord) ct_sig 2 "PID 1 é '$PID1' (init típico de container)" ;;
-    s6-svscan) ct_sig 1 "PID 1 é s6-svscan (comum com s6-overlay em containers)" ;;
+    tini|docker-init|dumb-init|catatonit|pause|supervisord) ct_sig 2 "PID 1 が '$PID1' (コンテナに典型的な init)" ;;
+    s6-svscan) ct_sig 1 "PID 1 が s6-svscan (コンテナの s6-overlay で一般的)" ;;
     ''|systemd|init|upstart|launchd|openrc-init|runit|runsvdir|busybox) ;;
     *)
       case $PID1_CMD in
-        *firecracker*) vm_sig "PID 1 ('$PID1') é o init de uma microVM Firecracker" ;;
-        *) ct_sig 1 "PID 1 é '$PID1', não um init de sistema (indício de container)" ;;
+        *firecracker*) vm_sig "PID 1 ('$PID1') は Firecracker microVM の init" ;;
+        *) ct_sig 1 "PID 1 が '$PID1' でシステムの init ではない (コンテナの兆候)" ;;
       esac ;;
   esac
   _tp=$(awk '/^TracerPid:/ { print $2; exit }' "$SELF/status" 2>/dev/null)
   if isnum "$_tp" && [ "$_tp" != 0 ]; then
     _tn=$(rd "/proc/$_tp/comm")
     case $_tn in
-      proot*) ct_sig 3 "processo sob ptrace de '$_tn' (proot: pseudo-container sem kernel próprio)" proot ;;
-      *) CT_EV="$CT_EV- [nota] processo sob ptrace (TracerPid=$_tp${_tn:+ $_tn}): strace/depurador?$NL" ;;
+      proot*) ct_sig 3 "プロセスが '$_tn' の ptrace 下にある (proot: 独自カーネルを持たない疑似コンテナ)" proot ;;
+      *) CT_EV="$CT_EV- [注記] プロセスが ptrace 下にある (TracerPid=$_tp${_tn:+ $_tn}): strace/デバッガー?$NL" ;;
     esac
   fi
   [ -r "$SELF/uid_map" ] && UIDMAP=$(awk '{ $1 = $1; printf "%s; ", $0 }' "$SELF/uid_map" 2>/dev/null)
   case $UIDMAP in
     ''|'0 0 4294967295; ') ;;
-    *) USERNS=1; ct_sig 2 "user namespace próprio (uid_map: ${UIDMAP%; }): uids daqui são remapeados no host" ;;
+    *) USERNS=1; ct_sig 2 "独自のユーザー名前空間 (uid_map: ${UIDMAP%; }): ここの UID はホスト上で再マップされる" ;;
   esac
   CHROOT=''
   if have systemd-detect-virt; then
@@ -1063,14 +1065,14 @@ EOF
     tmo systemd-detect-virt -r >/dev/null 2>&1 && CHROOT=1
   fi
 
-  # --- Sinais de virtualização (o hipervisor se anuncia pela CPUID) ---
-  case $CPU_FLAGS in *" hypervisor "*) HV_FLAG=1; vm_sig "CPU expõe a flag 'hypervisor' (CPUID): há um hipervisor abaixo deste kernel" ;; esac
+  # --- 仮想化のシグナル (ハイパーバイザーは CPUID で自らの存在を通知する) ---
+  case $CPU_FLAGS in *" hypervisor "*) HV_FLAG=1; vm_sig "CPU が 'hypervisor' フラグ (CPUID) を公開: このカーネルの下にハイパーバイザーがある" ;; esac
   if [ -n "$SDV_V" ] && [ "$SDV_V" != none ]; then vm_sig "systemd-detect-virt -v: $SDV_V" "$SDV_V"; fi
   _hvv=$(lscpu_get 'Hypervisor vendor')
   [ -n "$_hvv" ] && vm_sig "lscpu: Hypervisor vendor = $_hvv" "$(lower "$_hvv")"
   _hvt=$(rd /sys/hypervisor/type)
   [ -n "$_hvt" ] && vm_sig "/sys/hypervisor/type = $_hvt" "$_hvt"
-  [ -d /proc/xen ] && vm_sig "/proc/xen existe" xen
+  [ -d /proc/xen ] && vm_sig "/proc/xen が存在" xen
   _cs=$(rd /sys/devices/system/clocksource/clocksource0/current_clocksource)
   case $_cs in
     kvm-clock) vm_sig "clocksource kvm-clock" kvm ;;
@@ -1078,7 +1080,7 @@ EOF
     xen) vm_sig "clocksource xen" xen ;;
   esac
 
-  # --- DMI/SMBIOS (sem números de série: são exclusivos de root e pessoais) ---
+  # --- DMI/SMBIOS (シリアル番号は扱わない: root 専用であり、個人を特定しうる) ---
   _dmi=/sys/class/dmi/id
   D_VEND=$(rd $_dmi/sys_vendor); D_PROD=$(rd $_dmi/product_name); D_PVER=$(rd $_dmi/product_version)
   D_BVEND=$(rd $_dmi/board_vendor); D_BNAME=$(rd $_dmi/board_name)
@@ -1088,17 +1090,17 @@ EOF
   _dl=$(lower "$D_VEND / $D_PROD / $D_PVER / $D_BVEND / $D_BNAME / $D_BIOSV / $D_BIOSVER / $D_CHV / $D_ASSET")
   dmi_classify "$_dl"
   [ -n "$DMI_VIRT" ] && vm_sig "DMI: '$D_VEND' / '$D_PROD' / BIOS '$D_BIOSV' -> $DMI_VIRT" "$DMI_VIRT"
-  [ -n "$CLOUD" ] && vm_sig "DMI indica o provedor: $CLOUD"
-  if [ -n "$DMI_PHYS" ]; then HW_PHYS="$D_VEND $D_PROD"; phys_sig "DMI de fabricante de hardware: $D_VEND / $D_PROD"; fi
+  [ -n "$CLOUD" ] && vm_sig "DMI が示す事業者: $CLOUD"
+  if [ -n "$DMI_PHYS" ]; then HW_PHYS="$D_VEND $D_PROD"; phys_sig "ハードウェアメーカーの DMI: $D_VEND / $D_PROD"; fi
 
-  # --- PCI, NICs e módulos de convidado ---
-  case $PCI_VENDORS in *" 0x1af4 "*) vm_sig "dispositivos PCI virtio (vendor 0x1af4)" "kvm/qemu (virtio)" ;; esac
-  case $PCI_VENDORS in *" 0x15ad "*) vm_sig "dispositivos PCI VMware (0x15ad)" vmware ;; esac
-  case $PCI_VENDORS in *" 0x80ee "*) vm_sig "dispositivo PCI VirtualBox (0x80ee)" oracle-virtualbox ;; esac
-  case $PCI_VENDORS in *" 0x5853 "*) vm_sig "dispositivo de plataforma Xen (0x5853)" xen ;; esac
-  case $PCI_VENDORS in *" 0x1d0f "*) vm_sig "dispositivos PCI da Amazon (0x1d0f: ENA/NVMe do AWS Nitro)" ;; esac
-  case $PCI_VENDORS in *" 0x1ae0 "*) vm_sig "dispositivos PCI do Google (0x1ae0: gVNIC/NVMe)" ;; esac
-  case $PCI_VENDORS in *" 0x1a03 "*) phys_sig "controladora ASPEED (0x1a03): BMC típico de servidor físico"; HW_PHYS=${HW_PHYS:-servidor com BMC ASPEED} ;; esac
+  # --- PCI、NIC、ゲスト用モジュール ---
+  case $PCI_VENDORS in *" 0x1af4 "*) vm_sig "virtio の PCI デバイス (vendor 0x1af4)" "kvm/qemu (virtio)" ;; esac
+  case $PCI_VENDORS in *" 0x15ad "*) vm_sig "VMware の PCI デバイス (0x15ad)" vmware ;; esac
+  case $PCI_VENDORS in *" 0x80ee "*) vm_sig "VirtualBox の PCI デバイス (0x80ee)" oracle-virtualbox ;; esac
+  case $PCI_VENDORS in *" 0x5853 "*) vm_sig "Xen のプラットフォームデバイス (0x5853)" xen ;; esac
+  case $PCI_VENDORS in *" 0x1d0f "*) vm_sig "Amazon の PCI デバイス (0x1d0f: AWS Nitro の ENA/NVMe)" ;; esac
+  case $PCI_VENDORS in *" 0x1ae0 "*) vm_sig "Google の PCI デバイス (0x1ae0: gVNIC/NVMe)" ;; esac
+  case $PCI_VENDORS in *" 0x1a03 "*) phys_sig "ASPEED コントローラー (0x1a03): 物理サーバーに典型的な BMC"; HW_PHYS=${HW_PHYS:-ASPEED BMC 搭載サーバー} ;; esac
   for _n in /sys/class/net/*; do
     [ -e "$_n" ] || continue
     _i=${_n##*/}
@@ -1108,51 +1110,51 @@ EOF
       _drv=''
       if have readlink && [ -L "$_n/device/driver" ]; then _drv=$(readlink "$_n/device/driver"); _drv=${_drv##*/}; fi
       case $_mac in
-        52:54:00:*) vm_sig "NIC $_i com MAC 52:54:00:* (QEMU/KVM)" ;;
-        00:16:3e:*) vm_sig "NIC $_i com MAC 00:16:3e:* (Xen)" ;;
-        00:50:56:*|00:0c:29:*|00:05:69:*|00:1c:14:*) vm_sig "NIC $_i com MAC de OUI VMware" ;;
-        08:00:27:*) vm_sig "NIC $_i com MAC 08:00:27:* (VirtualBox)" ;;
-        00:15:5d:*) vm_sig "NIC $_i com MAC 00:15:5d:* (Hyper-V)" ;;
-        00:0d:3a:*|00:22:48:*) vm_sig "NIC $_i com MAC de OUI Microsoft usado no Azure" ;;
-        00:1c:42:*) vm_sig "NIC $_i com MAC 00:1c:42:* (Parallels)" ;;
-        42:01:0a:*) vm_sig "NIC $_i com MAC 42:01:0a:* (padrão do Google Cloud)" ;;
-        fa:16:3e:*) vm_sig "NIC $_i com MAC fa:16:3e:* (padrão do OpenStack Neutron)" ;;
-        b8:27:eb:*|dc:a6:32:*|e4:5f:01:*|d8:3a:dd:*|2c:cf:67:*) phys_sig "NIC $_i com MAC da Raspberry Pi" ;;
+        52:54:00:*) vm_sig "NIC $_i の MAC が 52:54:00:* (QEMU/KVM)" ;;
+        00:16:3e:*) vm_sig "NIC $_i の MAC が 00:16:3e:* (Xen)" ;;
+        00:50:56:*|00:0c:29:*|00:05:69:*|00:1c:14:*) vm_sig "NIC $_i の MAC が VMware の OUI" ;;
+        08:00:27:*) vm_sig "NIC $_i の MAC が 08:00:27:* (VirtualBox)" ;;
+        00:15:5d:*) vm_sig "NIC $_i の MAC が 00:15:5d:* (Hyper-V)" ;;
+        00:0d:3a:*|00:22:48:*) vm_sig "NIC $_i の MAC が Azure で使われる Microsoft の OUI" ;;
+        00:1c:42:*) vm_sig "NIC $_i の MAC が 00:1c:42:* (Parallels)" ;;
+        42:01:0a:*) vm_sig "NIC $_i の MAC が 42:01:0a:* (Google Cloud の既定)" ;;
+        fa:16:3e:*) vm_sig "NIC $_i の MAC が fa:16:3e:* (OpenStack Neutron の既定)" ;;
+        b8:27:eb:*|dc:a6:32:*|e4:5f:01:*|d8:3a:dd:*|2c:cf:67:*) phys_sig "NIC $_i の MAC が Raspberry Pi のもの" ;;
       esac
       case $_drv in
-        virtio_net|virtio-net) vm_sig "NIC $_i usa o driver virtio_net (paravirtualizado)" ;;
-        ena) vm_sig "NIC $_i usa o driver ena (AWS Nitro)" ;;
-        gve) vm_sig "NIC $_i usa o driver gve (Google gVNIC)" ;;
-        hv_netvsc) vm_sig "NIC $_i usa o driver hv_netvsc (Hyper-V/Azure)" ;;
-        vmxnet3) vm_sig "NIC $_i usa o driver vmxnet3 (VMware)" ;;
-        xen-netfront|vif) vm_sig "NIC $_i usa o driver xen-netfront (Xen)" ;;
+        virtio_net|virtio-net) vm_sig "NIC $_i のドライバーが virtio_net (準仮想化)" ;;
+        ena) vm_sig "NIC $_i のドライバーが ena (AWS Nitro)" ;;
+        gve) vm_sig "NIC $_i のドライバーが gve (Google gVNIC)" ;;
+        hv_netvsc) vm_sig "NIC $_i のドライバーが hv_netvsc (Hyper-V/Azure)" ;;
+        vmxnet3) vm_sig "NIC $_i のドライバーが vmxnet3 (VMware)" ;;
+        xen-netfront|vif) vm_sig "NIC $_i のドライバーが xen-netfront (Xen)" ;;
       esac
     else
       case $_i in
         docker*|br-*|veth*|cni*|flannel*|cali*|virbr*) ;;
-        *) case $_mac in 02:42:*) ct_sig 1 "interface $_i com MAC 02:42:* (padrão histórico do Docker)" docker ;; esac ;;
+        *) case $_mac in 02:42:*) ct_sig 1 "インターフェース $_i の MAC が 02:42:* (Docker の従来の既定)" docker ;; esac ;;
       esac
     fi
   done
   if [ -r /proc/modules ]; then
     _gm=$(awk '{ print $1 }' /proc/modules | grep -E '^(virtio_|vmw_|vmxnet3|hv_|xen_|vboxguest)' | tr '\n' ' ')
-    [ -n "$_gm" ] && vm_sig "módulos de convidado carregados: $_gm"
+    [ -n "$_gm" ] && vm_sig "ゲスト用モジュールがロード済み: $_gm"
   fi
   _dtm=$(rdz /proc/device-tree/model)
   _dtc=''
   [ -r /proc/device-tree/compatible ] && _dtc=$(tr '\000' ' ' 2>/dev/null </proc/device-tree/compatible)
-  case $_dtc in *linux,dummy-virt*) vm_sig "device-tree 'linux,dummy-virt' (máquina virtual QEMU/ARM)" qemu ;; esac
+  case $_dtc in *linux,dummy-virt*) vm_sig "device-tree 'linux,dummy-virt' (QEMU/ARM の仮想マシン)" qemu ;; esac
   if [ -n "$_dtm" ] && [ -z "$VM" ] && [ -z "$HV_FLAG" ]; then HW_PHYS=${HW_PHYS:-$_dtm}; phys_sig "device-tree: '$_dtm'"; fi
   CHASSIS=$(chassis_name "$D_CHT")
-  case $D_CHT in 17|23|28|29) [ -z "$VM" ] && [ -z "$HV_FLAG" ] && phys_sig "chassi SMBIOS tipo $D_CHT ($CHASSIS)" ;; esac
+  case $D_CHT in 17|23|28|29) [ -z "$VM" ] && [ -z "$HV_FLAG" ] && phys_sig "SMBIOS のシャーシタイプ $D_CHT ($CHASSIS)" ;; esac
 
-  # --- Emulação de arquitetura (QEMU user-mode, Rosetta, box64) ---
+  # --- アーキテクチャのエミュレーション (QEMU user-mode、Rosetta、box64) ---
   _cvend=$(printf '%s\n' "$CPUINFO" | awk '/^vendor_id/ { sub(/^[^:]*:[ \t]*/, ""); print; exit }')
   case $K_MACH in
     aarch64|arm*|riscv*|ppc*|s390*|mips*)
-      case $_cvend in GenuineIntel|AuthenticAMD|HygonGenuine) EMU="binários $K_MACH emulados em CPU x86 ($_cvend): QEMU user-mode" ;; esac ;;
+      case $_cvend in GenuineIntel|AuthenticAMD|HygonGenuine) EMU="x86 CPU ($_cvend) 上でエミュレートされた $K_MACH バイナリ: QEMU user-mode" ;; esac ;;
     x86_64|i?86)
-      case $CPUINFO in *"CPU implementer"*) EMU="binários x86 traduzidos em CPU ARM (Rosetta/QEMU/box64)" ;; esac ;;
+      case $CPUINFO in *"CPU implementer"*) EMU="ARM CPU 上で変換実行される x86 バイナリ (Rosetta/QEMU/box64)" ;; esac ;;
   esac
   _bf=''
   for _b in /proc/sys/fs/binfmt_misc/*; do
@@ -1160,97 +1162,97 @@ EOF
     case ${_b##*/} in register|status) continue ;; esac
     _bf="$_bf ${_b##*/}"
   done
-  [ -n "$EMU" ] && finding ATENCAO "Emulação de arquitetura: $EMU. Desempenho bem menor e instruções podem faltar."
+  [ -n "$EMU" ] && finding ATENCAO "アーキテクチャのエミュレーション: $EMU。性能が大きく低下し、一部の命令が使えない可能性がある。"
 
-  # --- Vereditos ---
-  if [ "$CT_SCORE" -ge 5 ]; then CT=${CT_ENG:-indeterminado}; CT_CONF=alta
-  elif [ "$CT_SCORE" -ge 3 ]; then CT=${CT_ENG:-indeterminado}; CT_CONF=média
+  # --- 判定 ---
+  if [ "$CT_SCORE" -ge 5 ]; then CT=${CT_ENG:-特定不能}; CT_CONF=高
+  elif [ "$CT_SCORE" -ge 3 ]; then CT=${CT_ENG:-特定不能}; CT_CONF=中
   fi
   [ -n "$CT" ] && [ -n "$K8S" ] && [ "$CT" != kubernetes ] && CT="$CT (Kubernetes)"
   if [ -n "$VM" ] || [ -n "$HV_FLAG" ]; then
-    VM_DESC=${VM:-hipervisor não identificado}
+    VM_DESC=${VM:-ハイパーバイザー特定不能}
     [ -n "$VM_DETAIL" ] && VM_DESC="$VM_DETAIL [$VM_DESC]"
-    [ -n "$CLOUD" ] && VM_DESC="$VM_DESC em $CLOUD"
+    [ -n "$CLOUD" ] && VM_DESC="$VM_DESC ($CLOUD 上)"
   fi
-  [ -n "$CT" ] && chain_add "container $CT${CT_ID:+ [$(printf '%.12s' "$CT_ID")]}"
+  [ -n "$CT" ] && chain_add "コンテナ $CT${CT_ID:+ [$(printf '%.12s' "$CT_ID")]}"
   [ -n "$CHROOT" ] && chain_add "chroot"
-  [ -n "$SANDBOX" ] && [ "$SANDBOX" != gVisor ] && chain_add "sandbox $SANDBOX"
+  [ -n "$SANDBOX" ] && [ "$SANDBOX" != gVisor ] && chain_add "サンドボックス $SANDBOX"
   [ -n "$WSL" ] && chain_add "WSL$WSL"
-  if [ "$SANDBOX" = gVisor ]; then chain_add "camadas abaixo do gVisor não observáveis"
+  if [ "$SANDBOX" = gVisor ]; then chain_add "gVisor より下のレイヤーは観測できない"
   elif [ -n "$VM_DESC" ]; then chain_add "VM $VM_DESC"
-  elif [ -n "$CLOUD" ]; then chain_add "$CLOUD sem hipervisor visível (instância bare metal?)"
-  elif [ -n "$HW_PHYS" ]; then chain_add "bare metal: $HW_PHYS"
-  else chain_add "hardware não identificado (sem DMI/device-tree legível)"
+  elif [ -n "$CLOUD" ]; then chain_add "$CLOUD (ハイパーバイザーが見えない: ベアメタルインスタンス?)"
+  elif [ -n "$HW_PHYS" ]; then chain_add "ベアメタル: $HW_PHYS"
+  else chain_add "ハードウェア特定不能 (読み取れる DMI/device-tree なし)"
   fi
   if [ -n "$WSL" ]; then
-    HOST_OS="Windows${WIN_VER:+ $WIN_VER} (o Linux roda numa VM leve do WSL$WSL)"; HOST_CONF=alta
+    HOST_OS="Windows${WIN_VER:+ $WIN_VER} (Linux は WSL$WSL の軽量 VM 内で動作)"; HOST_CONF=高
   elif [ "$SANDBOX" = gVisor ]; then
-    HOST_OS="não observável: o gVisor intercepta as syscalls e apresenta um kernel fictício"; HOST_CONF=n/a
+    HOST_OS="観測不能: gVisor がシステムコールを横取りし、架空のカーネルを見せている"; HOST_CONF=該当なし
   elif [ -n "$CT" ]; then
-    HOST_OS="$KV_INFER (inferido da assinatura do kernel, que o container compartilha com o host)"; HOST_CONF=média
-    [ -n "$VM_DESC" ] && HOST_OS="$HOST_OS; esse host é, por sua vez, uma VM ($VM_DESC)"
-    case $KV_INFER in indeterminada*) HOST_CONF=baixa ;; esac
+    HOST_OS="$KV_INFER (コンテナがホストと共有するカーネルのシグネチャから推定)"; HOST_CONF=中
+    [ -n "$VM_DESC" ] && HOST_OS="$HOST_OS。さらにそのホスト自体も VM ($VM_DESC)"
+    case $KV_INFER in 不明*) HOST_CONF=低 ;; esac
   elif [ -n "$VM_DESC" ]; then
-    HOST_OS="$OS_PRETTY é o SO real desta VM; o SO do host físico (hipervisor) não é observável daqui"; HOST_CONF=alta
+    HOST_OS="$OS_PRETTY がこの VM の実 OS。物理ホスト (ハイパーバイザー) の OS はここからは観測できない"; HOST_CONF=高
   else
-    HOST_OS="$OS_PRETTY (sem container nem VM detectados: userland e kernel pertencem a esta máquina)"; HOST_CONF=alta
+    HOST_OS="$OS_PRETTY (コンテナも VM も未検出: ユーザーランドとカーネルはこのマシン自身のもの)"; HOST_CONF=高
   fi
   if [ -n "$SDV_C" ] && [ "$SDV_C" != none ] && [ -z "$CT" ] && [ -z "$WSL" ]; then
-    finding INFO "systemd-detect-virt -c responde '$SDV_C', mas as evidências agregadas não sustentam container (escore $CT_SCORE): provável marcador residual da imagem de origem."
+    finding INFO "systemd-detect-virt -c は '$SDV_C' と応答するが、根拠を総合するとコンテナとは言えない (スコア $CT_SCORE): 元イメージのマーカーが残っている可能性が高い。"
   fi
 
-  if [ -n "$CT" ]; then _ctd="$CT (confiança $CT_CONF; escore $CT_SCORE)"
-  elif [ "$CT_SCORE" -gt 0 ]; then _ctd="não (escore $CT_SCORE < 3: só indícios fracos)"
-  else _ctd="não detectado (escore $CT_SCORE)"
+  if [ -n "$CT" ]; then _ctd="$CT (確信度 $CT_CONF; スコア $CT_SCORE)"
+  elif [ "$CT_SCORE" -gt 0 ]; then _ctd="なし (スコア $CT_SCORE < 3: 弱い兆候のみ)"
+  else _ctd="未検出 (スコア $CT_SCORE)"
   fi
-  kv cadeia "Cadeia de isolamento" "$ISO_CHAIN"
-  kv so_real "SO real do host (inferência)" "$HOST_OS"
-  kv confianca "Confiança da inferência" "$HOST_CONF"
-  kv container "Container" "$_ctd"
-  kvo container_id "ID do container" "$CT_ID"
-  kvo k8s_ns "Namespace Kubernetes" "$K8S_NS"
-  [ -n "$K8S" ] && kv k8s_pod "Pod (hostname)" "$HOST_N"
-  kv virtualizacao "Virtualização" "${VM_DESC:-não detectada}"
-  kvo nuvem "Provedor de nuvem (DMI)" "$CLOUD"
-  kvo sandbox "Sandbox" "$SANDBOX"
-  kvo emulacao "Emulação de arquitetura" "$EMU"
-  kvo binfmt "binfmt_misc registrados" "${_bf# }"
+  kv cadeia "隔離の階層" "$ISO_CHAIN"
+  kv so_real "ホストの実 OS (推定)" "$HOST_OS"
+  kv confianca "推定の確信度" "$HOST_CONF"
+  kv container "コンテナ" "$_ctd"
+  kvo container_id "コンテナ ID" "$CT_ID"
+  kvo k8s_ns "Kubernetes の名前空間" "$K8S_NS"
+  [ -n "$K8S" ] && kv k8s_pod "Pod (ホスト名)" "$HOST_N"
+  kv virtualizacao "仮想化" "${VM_DESC:-未検出}"
+  kvo nuvem "クラウド事業者 (DMI)" "$CLOUD"
+  kvo sandbox "サンドボックス" "$SANDBOX"
+  kvo emulacao "アーキテクチャのエミュレーション" "$EMU"
+  kvo binfmt "登録済みの binfmt_misc" "${_bf# }"
   kvo sdv "systemd-detect-virt" "${SDV_C:+container=$SDV_C }${SDV_V:+vm=$SDV_V}"
   if [ "$NO_DMI" = 1 ]; then
-    kv dmi "DMI/SMBIOS" "ausente (comum em ARM, microVMs e containers sem /sys)"
+    kv dmi "DMI/SMBIOS" "なし (ARM、microVM、/sys のないコンテナでは一般的)"
   else
-    kv dmi "DMI: fabricante / produto" "$D_VEND / $D_PROD${D_PVER:+ ($D_PVER)}"
-    kvo dmi_placa "DMI: placa" "${D_BVEND:+$D_BVEND / $D_BNAME}"
-    kvo firmware "Firmware" "${D_BIOSV:+$D_BIOSV $D_BIOSVER${D_BIOSDATE:+ ($D_BIOSDATE)}}"
-    kvo chassi "Chassi (SMBIOS)" "$CHASSIS"
+    kv dmi "DMI: メーカー / 製品" "$D_VEND / $D_PROD${D_PVER:+ ($D_PVER)}"
+    kvo dmi_placa "DMI: マザーボード" "${D_BVEND:+$D_BVEND / $D_BNAME}"
+    kvo firmware "ファームウェア" "${D_BIOSV:+$D_BIOSV $D_BIOSVER${D_BIOSDATE:+ ($D_BIOSDATE)}}"
+    kvo chassi "シャーシ (SMBIOS)" "$CHASSIS"
   fi
-  kvo devicetree "Device tree (modelo)" "$_dtm"
-  if [ -d /sys/firmware/efi ]; then _boot=UEFI; else _boot="sem UEFI (BIOS legado ou boot direto do kernel)"; fi
+  kvo devicetree "Device tree (モデル)" "$_dtm"
+  if [ -d /sys/firmware/efi ]; then _boot=UEFI; else _boot="UEFI なし (レガシー BIOS またはカーネルの直接起動)"; fi
   _sb=$(secure_boot)
-  kv boot "Modo de boot" "$_boot${_sb:+; Secure Boot $_sb}"
-  kvo lockdown "Kernel lockdown" "$(rd /sys/kernel/security/lockdown | sed -n 's/.*\[\([a-z]*\)\].*/\1/p')"
+  kv boot "起動モード" "$_boot${_sb:+; Secure Boot $_sb}"
+  kvo lockdown "カーネル lockdown" "$(rd /sys/kernel/security/lockdown | sed -n 's/.*\[\([a-z]*\)\].*/\1/p')"
   if [ -e /dev/kvm ]; then
-    _kvm="sim (/dev/kvm presente"
-    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then _kvm="$_kvm e acessível)"; else _kvm="$_kvm, sem acesso)"; fi
-  else _kvm=não
+    _kvm="可能 (/dev/kvm あり"
+    if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then _kvm="$_kvm、アクセス可)"; else _kvm="$_kvm、アクセス不可)"; fi
+  else _kvm=不可
   fi
-  kv pode_vm "Pode hospedar VMs (KVM)" "$_kvm"
-  blk evid_container "Evidências de container [peso]" "$CT_EV"
-  blk evid_vm "Evidências de virtualização/hardware" "$VM_EV"
+  kv pode_vm "VM のホスト可否 (KVM)" "$_kvm"
+  blk evid_container "コンテナの根拠 [重み]" "$CT_EV"
+  blk evid_vm "仮想化/ハードウェアの根拠" "$VM_EV"
   endsec
 }
 
 # =============================================================================
-# 4. Privilégios
+# 4. 権限
 # =============================================================================
 CAPNAMES="chown dac_override dac_read_search fowner fsetid kill setgid setuid setpcap linux_immutable net_bind_service net_broadcast net_admin net_raw ipc_lock ipc_owner sys_module sys_rawio sys_chroot sys_ptrace sys_pacct sys_admin sys_boot sys_nice sys_resource sys_time sys_tty_config mknod lease audit_write audit_control setfcap mac_override mac_admin syslog wake_alarm block_suspend audit_read perfmon bpf checkpoint_restore"
 
-cap_decode() {  # máscara hexadecimal de /proc/PID/status -> nomes (bits 0..40)
+cap_decode() {  # /proc/PID/status の 16 進マスク -> 名前 (ビット 0..40)
   _ch=$(lower "$1")
   case $_ch in ''|*[!0-9a-f]*) return 0 ;; esac
   while [ ${#_ch} -lt 16 ]; do _ch="0$_ch"; done
   while [ ${#_ch} -gt 16 ]; do _ch=${_ch#?}; done
-  # duas metades de 32 bits: seguro até em shells com aritmética de 32 bits (mksh)
+  # 32 ビットずつ 2 分割: 32 ビット算術のシェル (mksh) でも安全
   _chi=$(printf '%d' "0x${_ch%????????}")
   _clo=$(printf '%d' "0x${_ch#????????}")
   _cidx=0 _cres=''
@@ -1262,18 +1264,18 @@ cap_decode() {  # máscara hexadecimal de /proc/PID/status -> nomes (bits 0..40)
   printf '%s' "${_cres# }"
 }
 
-full_mask() {  # índice da última capability -> máscara cheia em 16 dígitos hex
+full_mask() {  # 最後のケーパビリティ番号 -> 16 桁 16 進の全ビットマスク
   isnum "$1" || return 0
   [ "$1" -ge 32 ] || return 0
   printf '%08xffffffff' $(( (1 << ($1 - 31)) - 1 ))
 }
 
-cap_summary() {  # hex nomes máscara_cheia última
+cap_summary() {  # 16進 名前 全ビットマスク 最終番号
   _sl=$(lower "$1")
   case $_sl in
     ''|-) return 0 ;;
-    0000000000000000) printf 'nenhuma' ;;
-    "$3") printf 'TODAS (%s)' "$(( $4 + 1 ))" ;;
+    0000000000000000) printf 'なし' ;;
+    "$3") printf 'すべて (%s)' "$(( $4 + 1 ))" ;;
     *)
       _sn=$(printf '%s' "$2" | wc -w | tr -d ' ')
       if [ "$_sn" -gt 20 ]; then
@@ -1283,16 +1285,16 @@ cap_summary() {  # hex nomes máscara_cheia última
           case " $2 " in *" cap_$_cn "*) ;; *) _smiss="$_smiss cap_$_cn" ;; esac
           _sidx=$(( _sidx + 1 ))
         done
-        printf '%s de %s; ausentes:%s' "$_sn" "$(( $4 + 1 ))" "${_smiss:- nenhuma}"
+        printf '%s/%s; 欠けているもの:%s' "$_sn" "$(( $4 + 1 ))" "${_smiss:- なし}"
       else
-        printf '%s de %s: %s' "$_sn" "$(( $4 + 1 ))" "$2"
+        printf '%s/%s: %s' "$_sn" "$(( $4 + 1 ))" "$2"
       fi ;;
   esac
 }
 
 power_add() { POWER="${POWER:+$POWER; }$1"; }
 
-mnt_of() {  # caminho -> "ponto fstype opções,superopções" da montagem que o contém
+mnt_of() {  # パス -> それを含むマウントの "マウントポイント fstype オプション,スーパーブロックオプション"
   printf '%s\n' "$MOUNTINFO" | awk -v p="$1" '
     { mp = $5
       if (mp == "/" || p == mp || index(p, mp "/") == 1) {
@@ -1307,78 +1309,78 @@ mnt_of() {  # caminho -> "ponto fstype opções,superopções" da montagem que o
 }
 
 probe_priv() {
-  sec privilegios "Privilégios: o que este usuário pode fazer"
+  sec privilegios "権限: このユーザーにできること"
   PRIV_CLASS='' SUDO_LVL='' ROOT_EQ='' ROOTISH_SOCK='' POWER='' PRIVILEGED_CT=''
   if [ "$IS_ROOT" = 1 ]; then
     if [ "$USERNS" = 1 ]; then
       _hu=$(printf '%s' "$UIDMAP" | awk '$1 == 0 { print $2 }')
-      PRIV_CLASS="root SÓ dentro do user namespace (uid 0 aqui = uid ${_hu:-?} no host)"
+      PRIV_CLASS="ユーザー名前空間の中だけの root (ここでの uid 0 = ホスト上の uid ${_hu:-?})"
     elif [ -n "$CT" ] && [ "$OS_FAMILY" = bsd ]; then
-      PRIV_CLASS="root da jail: uid 0, mas restrito pelo kernel (sem carregar módulos, sem mudar securelevel, sem ver fora da jail)"
+      PRIV_CLASS="jail の root: uid 0 だがカーネルにより制限 (モジュールのロード不可、securelevel の変更不可、jail の外は見えない)"
     elif [ -n "$CT" ]; then
-      PRIV_CLASS="root no container, sem user namespace (é o mesmo uid 0 do host)"
+      PRIV_CLASS="コンテナ内の root、ユーザー名前空間なし (ホストと同じ uid 0)"
     else
-      PRIV_CLASS="superusuário real (uid 0 no namespace inicial)"
+      PRIV_CLASS="真のスーパーユーザー (初期名前空間の uid 0)"
     fi
   fi
 
-  # --- sudo: -n nunca pede senha; a listagem pode deixar linha no log de auth ---
+  # --- sudo: -n なら決してパスワードを求めない。一覧の取得は認証ログに記録が残りうる ---
   _rules=''
-  if [ "$IS_ROOT" = 1 ]; then _sudo="desnecessário (já é root)"
-  elif ! have sudo; then _sudo="sudo não instalado"; SUDO_LVL=none
-  elif [ "$WANT_SUDO" = 0 ]; then _sudo="não verificado (--no-sudo)"
+  if [ "$IS_ROOT" = 1 ]; then _sudo="不要 (すでに root)"
+  elif ! have sudo; then _sudo="sudo 未インストール"; SUDO_LVL=none
+  elif [ "$WANT_SUDO" = 0 ]; then _sudo="未確認 (--no-sudo)"
   else
     _so=$(tmo sudo -n -l 2>&1)
     case $_so in
       *"may run the following"*)
         _rules=$(printf '%s\n' "$_so" | sed -n '/may run the following/,$p' | sed '1d' | sed 's/^[[:space:]]*//' | awk 'NF')
         case $_rules in
-          *"NOPASSWD: ALL"*|*"NOPASSWD:ALL"*) _sudo="TOTAL, sem senha (NOPASSWD: ALL)"; SUDO_LVL=total_sem_senha ;;
-          *") ALL"*) _sudo="TOTAL, com senha"; SUDO_LVL=total ;;
-          *) _sudo="restrito a comandos específicos"; SUDO_LVL=restrito ;;
+          *"NOPASSWD: ALL"*|*"NOPASSWD:ALL"*) _sudo="無制限、パスワード不要 (NOPASSWD: ALL)"; SUDO_LVL=total_sem_senha ;;
+          *") ALL"*) _sudo="無制限、パスワード必要"; SUDO_LVL=total ;;
+          *) _sudo="特定のコマンドに限定"; SUDO_LVL=restrito ;;
         esac ;;
-      *"password is required"*) _sudo="exige senha até para listar as regras (a permissão em si é desconhecida)"; SUDO_LVL=senha ;;
-      *"may not run sudo"*|*"not in the sudoers"*|*"not allowed"*) _sudo="sem permissão de sudo"; SUDO_LVL=none ;;
-      *"no new privileges"*|*"effective uid is not 0"*) _sudo="inoperante neste processo (no_new_privs ou sudo sem setuid)"; SUDO_LVL=none ;;
-      *) _sudo="indeterminado: $(printf '%s\n' "$_so" | head -n1)"; SUDO_LVL=indeterminado ;;
+      *"password is required"*) _sudo="ルールの一覧表示にもパスワードが必要 (権限そのものは不明)"; SUDO_LVL=senha ;;
+      *"may not run sudo"*|*"not in the sudoers"*|*"not allowed"*) _sudo="sudo の権限なし"; SUDO_LVL=none ;;
+      *"no new privileges"*|*"effective uid is not 0"*) _sudo="このプロセスからは使えない (no_new_privs、または setuid のない sudo)"; SUDO_LVL=none ;;
+      *) _sudo="判定不能: $(printf '%s\n' "$_so" | head -n1)"; SUDO_LVL=indeterminado ;;
     esac
   fi
   kv sudo "sudo" "$_sudo"
-  [ -n "$_rules" ] && blk sudo_regras "Regras de sudo (sudo -n -l)" "$_rules"
+  [ -n "$_rules" ] && blk sudo_regras "sudo のルール (sudo -n -l)" "$_rules"
   if have doas && [ "$IS_ROOT" = 0 ]; then
     if [ -r /etc/doas.conf ]; then
-      kvo doas "doas (regras)" "$(grep -v '^[[:space:]]*#' /etc/doas.conf 2>/dev/null | awk 'NF' | head -n5 | tr '\n' ';')"
+      kvo doas "doas (ルール)" "$(grep -v '^[[:space:]]*#' /etc/doas.conf 2>/dev/null | awk 'NF' | head -n5 | tr '\n' ';')"
     else
-      kv doas "doas" "instalado (regras ilegíveis)"
+      kv doas "doas" "インストール済み (ルールは読み取り不可)"
     fi
   fi
 
-  # --- Grupos com poder (vários são root disfarçado) ---
+  # --- 強い力を持つグループ (いくつかは事実上の root) ---
   for _g in $U_GROUPS; do
     case $_g in
-      docker) power_add "docker: ≡ root no host (pode montar / num container)"; ROOT_EQ="${ROOT_EQ:+$ROOT_EQ, }docker" ;;
-      lxd|incus-admin) power_add "$_g: ≡ root (containers privilegiados)"; ROOT_EQ="${ROOT_EQ:+$ROOT_EQ, }$_g" ;;
-      disk) power_add "disk: leitura/escrita bruta de discos (≡ root)"; ROOT_EQ="${ROOT_EQ:+$ROOT_EQ, }disk" ;;
-      microk8s) power_add "microk8s: administra o cluster local (≈ root)"; ROOT_EQ="${ROOT_EQ:+$ROOT_EQ, }microk8s" ;;
-      libvirt|libvirt-qemu) power_add "$_g: controla VMs e seus discos" ;;
-      sudo|admin) power_add "$_g: elegível a sudo" ;;
+      docker) power_add "docker: ホストの root と同等 (コンテナで / をマウントできる)"; ROOT_EQ="${ROOT_EQ:+$ROOT_EQ, }docker" ;;
+      lxd|incus-admin) power_add "$_g: root と同等 (特権コンテナ)"; ROOT_EQ="${ROOT_EQ:+$ROOT_EQ, }$_g" ;;
+      disk) power_add "disk: ディスクの生の読み書き (root と同等)"; ROOT_EQ="${ROOT_EQ:+$ROOT_EQ, }disk" ;;
+      microk8s) power_add "microk8s: ローカルクラスターを管理 (ほぼ root)"; ROOT_EQ="${ROOT_EQ:+$ROOT_EQ, }microk8s" ;;
+      libvirt|libvirt-qemu) power_add "$_g: VM とそのディスクを制御" ;;
+      sudo|admin) power_add "$_g: sudo の対象になりうる" ;;
       wheel)
-        if [ "$OS_FAMILY" = bsd ]; then power_add "wheel: pode usar su para virar root (BSD)"
-        else power_add "wheel: elegível a sudo"; fi ;;
-      operator) [ "$OS_FAMILY" = bsd ] && power_add "operator: leitura bruta dos discos no BSD (lê qualquer arquivo)" ;;
-      shadow) power_add "shadow: lê hashes de senha" ;;
-      adm|systemd-journal) power_add "$_g: lê logs do sistema" ;;
-      root) power_add "root (gid 0): arquivos do grupo root" ;;
-      kvm) power_add "kvm: usa /dev/kvm" ;;
-      video|render) power_add "$_g: acesso à GPU (DRM)" ;;
+        if [ "$OS_FAMILY" = bsd ]; then power_add "wheel: su で root になれる (BSD)"
+        else power_add "wheel: sudo の対象になりうる"; fi ;;
+      operator) [ "$OS_FAMILY" = bsd ] && power_add "operator: BSD でディスクを生で読める (任意のファイルを読める)" ;;
+      shadow) power_add "shadow: パスワードハッシュを読める" ;;
+      adm|systemd-journal) power_add "$_g: システムログを読める" ;;
+      root) power_add "root (gid 0): root グループのファイル" ;;
+      kvm) power_add "kvm: /dev/kvm を使える" ;;
+      video|render) power_add "$_g: GPU (DRM) にアクセスできる" ;;
     esac
   done
-  kv grupos_poder "Grupos com poder especial" "${POWER:-nenhum}"
+  kv grupos_poder "特別な力を持つグループ" "${POWER:-なし}"
   if [ -n "$ROOT_EQ" ] && [ "$IS_ROOT" = 0 ]; then
-    finding ALTO "Grupo(s) $ROOT_EQ: equivalência prática a root no host. Trate esta conta como root."
+    finding ALTO "グループ $ROOT_EQ: 実質的にホストの root と同等。このアカウントは root として扱うこと。"
   fi
 
-  # --- Capabilities, seccomp, no_new_privs ---
+  # --- ケーパビリティ、seccomp、no_new_privs ---
   if [ -r "$SELF/status" ]; then
     _st=$(awk '/^CapEff:/ { e = $2 } /^CapPrm:/ { p = $2 } /^CapBnd:/ { b = $2 } /^CapAmb:/ { a = $2 }
                /^NoNewPrivs:/ { n = $2 } /^Seccomp:/ { s = $2 } /^Seccomp_filters:/ { f = $2 }
@@ -1393,10 +1395,10 @@ EOF
     _effn=$(cap_decode "$_cef")
     _bndn=$(cap_decode "$_cbn")
     _usn=''
-    [ "$USERNS" = 1 ] && _usn=" [valem só dentro do user namespace, não sobre o host]"
-    kv cap_ef "Capabilities efetivas" "$(cap_summary "$_cef" "$_effn" "$_full" "$_last")$_usn"
-    kv cap_bnd "Bounding set (teto possível)" "$(cap_summary "$_cbn" "$_bndn" "$_full" "$_last")"
-    kvo cap_amb "Capabilities ambient" "$(cap_decode "$_cam")"
+    [ "$USERNS" = 1 ] && _usn=" [ユーザー名前空間内でのみ有効。ホストには及ばない]"
+    kv cap_ef "実効ケーパビリティ" "$(cap_summary "$_cef" "$_effn" "$_full" "$_last")$_usn"
+    kv cap_bnd "Bounding set (取得しうる上限)" "$(cap_summary "$_cbn" "$_bndn" "$_full" "$_last")"
+    kvo cap_amb "Ambient ケーパビリティ" "$(cap_decode "$_cam")"
     HI_CAPS=''
     for _c in $_effn; do
       case $_c in
@@ -1404,80 +1406,80 @@ EOF
         cap_bpf|cap_sys_boot|cap_mac_admin|cap_mac_override|cap_syslog|cap_perfmon) HI_CAPS="$HI_CAPS $_c" ;;
       esac
     done
-    kvo cap_alto "Capabilities de alto impacto" "${HI_CAPS# }"
+    kvo cap_alto "影響の大きいケーパビリティ" "${HI_CAPS# }"
     if [ -n "$CT" ]; then
       if [ -n "$_full" ] && [ "$(lower "$_cbn")" = "$_full" ]; then
         PRIVILEGED_CT=1
-        finding ALTO "Container com bounding set COMPLETO de capabilities (padrão de --privileged): isolamento fraco; escape para o host é plausível."
+        finding ALTO "コンテナのケーパビリティ bounding set が完全 (--privileged と同じ): 隔離が弱く、ホストへのエスケープが現実的に可能。"
       else
         case " $_bndn " in *" cap_sys_admin "*)
           PRIVILEGED_CT=1
-          finding ALTO "Container com CAP_SYS_ADMIN no bounding set: quase --privileged; o isolamento depende só de LSM/seccomp." ;;
+          finding ALTO "コンテナの bounding set に CAP_SYS_ADMIN: ほぼ --privileged 相当。隔離は LSM/seccomp だけが頼り。" ;;
         esac
       fi
     fi
-    case $_sec in 0) _sect=desativado ;; 1) _sect=strict ;; 2) _sect="filtro ativo ($_secf filtro(s))" ;; *) _sect='' ;; esac
+    case $_sec in 0) _sect=無効 ;; 1) _sect=strict ;; 2) _sect="フィルター有効 (フィルター $_secf 個)" ;; *) _sect='' ;; esac
     kv seccomp "Seccomp" "$_sect"
-    case $_nnp in 1) _nnpt="sim: setuid (sudo, su, ping) não eleva privilégio" ;; 0) _nnpt=não ;; *) _nnpt='' ;; esac
+    case $_nnp in 1) _nnpt="有効: setuid (sudo、su、ping) では権限が昇格しない" ;; 0) _nnpt=無効 ;; *) _nnpt='' ;; esac
     kv no_new_privs "no_new_privs" "$_nnpt"
     if [ "$_nnp" = 1 ] && [ "$IS_ROOT" = 0 ]; then
-      finding INFO "no_new_privs=1: sudo/su não funcionam a partir deste processo (setuid é ignorado)."
+      finding INFO "no_new_privs=1: このプロセスからは sudo/su が機能しない (setuid は無視される)。"
     fi
   fi
 
-  # --- LSM: SELinux / AppArmor (só existem no Linux) ---
-  [ "$OS_FAMILY" = linux ] && kvo lsm "LSMs ativos" "$(rd /sys/kernel/security/lsm)"
+  # --- LSM: SELinux / AppArmor (Linux にしかない) ---
+  [ "$OS_FAMILY" = linux ] && kvo lsm "有効な LSM" "$(rd /sys/kernel/security/lsm)"
   _attr=$(rdz "$SELF/attr/current")
   [ -n "$_attr" ] || _attr=$(rdz "$SELF/attr/apparmor/current")
-  kvo lsm_ctx "Contexto LSM do processo" "$_attr"
+  kvo lsm_ctx "プロセスの LSM コンテキスト" "$_attr"
   if [ "$OS_FAMILY" != linux ]; then :
   elif [ -r /sys/fs/selinux/enforce ]; then
     case $(rd /sys/fs/selinux/enforce) in 1) _se=enforcing ;; 0) _se=permissive ;; *) _se='?' ;; esac
     kv selinux "SELinux" "$_se"
-    [ "$_se" = enforcing ] && finding INFO "SELinux em enforcing: bind mounts em containers exigem rótulos (:z/:Z); portas fora do padrão exigem semanage."
+    [ "$_se" = enforcing ] && finding INFO "SELinux が enforcing: コンテナのバインドマウントにはラベル (:z/:Z) が、標準外のポートには semanage が必要。"
   elif have getenforce; then
     kvo selinux "SELinux" "$(tmo getenforce 2>/dev/null)"
   fi
   _aa=''
   [ "$OS_FAMILY" = linux ] && _aa=$(rd /sys/module/apparmor/parameters/enabled)
-  case $_aa in Y) kv apparmor "AppArmor" "habilitado" ;; N) kv apparmor "AppArmor" "desabilitado" ;; esac
+  case $_aa in Y) kv apparmor "AppArmor" "有効" ;; N) kv apparmor "AppArmor" "無効" ;; esac
 
-  # --- Onde posso escrever e executar ---
+  # --- 書き込み・実行できる場所 ---
   _wr='' _nw=''
   for _d in "$U_HOME" "$(pwd)" /tmp /var/tmp /dev/shm /usr/local/bin /opt /etc; do
     [ -n "$_d" ] && [ -d "$_d" ] || continue
     case " $_wr $_nw " in *" $_d "*) continue ;; esac
     if [ -w "$_d" ]; then _wr="$_wr $_d"; else _nw="$_nw $_d"; fi
   done
-  kv gravaveis "Diretórios graváveis" "${_wr# }"
-  kvo nao_gravaveis "Não graváveis" "${_nw# }"
+  kv gravaveis "書き込み可能なディレクトリ" "${_wr# }"
+  kvo nao_gravaveis "書き込み不可" "${_nw# }"
   _ne=''
   for _d in /tmp /var/tmp /dev/shm "$U_HOME"; do
     [ -n "$_d" ] && [ -d "$_d" ] || continue
     _mo=$(mnt_of "$_d")
     case ",${_mo##* }," in *,noexec,*) _ne="$_ne $_d" ;; esac
   done
-  kvo noexec "Montados com noexec" "${_ne# }"
-  case " $_ne " in *" /tmp "*) finding ATENCAO "/tmp montado com noexec: instaladores e scripts que executam a partir de /tmp falham." ;; esac
+  kvo noexec "noexec でマウント" "${_ne# }"
+  case " $_ne " in *" /tmp "*) finding ATENCAO "/tmp が noexec でマウントされている: /tmp から実行するインストーラーやスクリプトは失敗する。" ;; esac
   if [ -n "$U_HOME" ] && [ "$U_HOME" != / ]; then
-    case " $_ne " in *" $U_HOME "*) finding ATENCAO "Seu home ($U_HOME) está numa montagem noexec: scripts e binários locais não executam." ;; esac
+    case " $_ne " in *" $U_HOME "*) finding ATENCAO "ホーム ($U_HOME) が noexec のマウント上にある: ローカルのスクリプトやバイナリは実行できない。" ;; esac
   fi
   _ro=$(mnt_of /)
   case ",${_ro##* }," in
-    *,sealed,*) finding INFO "No macOS, / é o volume de sistema selado (SSV), somente-leitura por projeto; os dados graváveis ficam em /System/Volumes/Data." ;;
-    *,ro,*) finding ATENCAO "Sistema de arquivos raiz montado somente-leitura." ;;
+    *,sealed,*) finding INFO "macOS の / は署名済みシステムボリューム (SSV) で、設計上読み取り専用。書き込み可能なデータは /System/Volumes/Data にある。" ;;
+    *,ro,*) finding ATENCAO "ルートファイルシステムが読み取り専用でマウントされている。" ;;
   esac
   if [ "$OS_FAMILY" != linux ]; then
-    # shellcheck disable=SC3045  # -n não é POSIX, mas existe no sh do macOS (bash) e dos BSDs
+    # shellcheck disable=SC3045  # -n は POSIX ではないが、macOS (bash) と BSD の sh にはある
     _ul=$(ulimit -n 2>/dev/null)
-    kvo lim_nofile "Máx. arquivos abertos (ulimit -n)" "$_ul"
+    kvo lim_nofile "nofile 上限 (ulimit -n)" "$_ul"
   fi
   if [ -r "$SELF/limits" ]; then
-    kvo lim_nofile "Máx. arquivos abertos (soft/hard)" "$(awk '/^Max open files/ { print $4 " / " $5 }' "$SELF/limits")"
-    kvo lim_nproc "Máx. processos (soft/hard)" "$(awk '/^Max processes/ { print $3 " / " $4 }' "$SELF/limits")"
+    kvo lim_nofile "nofile 上限 (soft/hard)" "$(awk '/^Max open files/ { print $4 " / " $5 }' "$SELF/limits")"
+    kvo lim_nproc "プロセス数の上限 (soft/hard)" "$(awk '/^Max processes/ { print $3 " / " $4 }' "$SELF/limits")"
   fi
 
-  # --- Sockets de daemons: acesso de escrita a um daemon rootful = root ---
+  # --- デーモンのソケット: rootful デーモンへの書き込みアクセス = root ---
   _socks=''
   for _s in /run/docker.sock /var/run/docker.sock /run/podman/podman.sock /run/containerd/containerd.sock \
             /run/k3s/containerd/containerd.sock /var/run/crio/crio.sock \
@@ -1486,30 +1488,30 @@ EOF
             "${HOME:-/nonexistent}/.orbstack/run/docker.sock" "${HOME:-/nonexistent}/.rd/docker.sock"; do
     [ -S "$_s" ] || continue
     case $_s in /var/run/*) [ -L /var/run ] && [ -S "/run/${_s#/var/run/}" ] && continue ;; esac
-    if [ -r "$_s" ] && [ -w "$_s" ]; then _acc=acessível; else _acc="sem acesso"; fi
-    case $_s in /run/user/*) _kind="rootless: poder = o seu usuário" ;; *) _kind="rootful: acesso ≡ root" ;; esac
-    # macOS: o daemon roda numa VM Linux; o socket dá root NA VM e acesso às pastas
-    # compartilhadas do Mac com as permissões do seu usuário — não root no Mac
-    [ "$OS_FAMILY" = darwin ] && _kind="VM Linux (Docker Desktop/Colima/OrbStack): root dentro da VM; no Mac, só o seu usuário"
+    if [ -r "$_s" ] && [ -w "$_s" ]; then _acc=アクセス可; else _acc="アクセス不可"; fi
+    case $_s in /run/user/*) _kind="rootless: 権限 = 自分のユーザー" ;; *) _kind="rootful: アクセス = root と同等" ;; esac
+    # macOS: デーモンは Linux VM 内で動く。ソケットが与えるのは VM 内での root と、Mac の共有
+    # フォルダーへの自ユーザー権限でのアクセス — Mac 上の root ではない
+    [ "$OS_FAMILY" = darwin ] && _kind="Linux VM (Docker Desktop/Colima/OrbStack): VM 内では root、Mac 上では自分のユーザーの権限のみ"
     _socks="$_socks$_s ($_acc; $_kind)$NL"
-    if [ "$_acc" = acessível ] && [ "$OS_FAMILY" = linux ]; then case $_s in /run/user/*) ;; *) ROOTISH_SOCK=$_s ;; esac; fi
+    if [ "$_acc" = アクセス可 ] && [ "$OS_FAMILY" = linux ]; then case $_s in /run/user/*) ;; *) ROOTISH_SOCK=$_s ;; esac; fi
   done
-  if [ -n "$_socks" ]; then blk sockets "Sockets de runtimes de container" "$_socks"; else kv sockets "Sockets de runtimes de container" "nenhum encontrado"; fi
+  if [ -n "$_socks" ]; then blk sockets "コンテナランタイムのソケット" "$_socks"; else kv sockets "コンテナランタイムのソケット" "見つからない"; fi
   if [ -n "$ROOTISH_SOCK" ] && [ -n "$CT" ]; then
-    finding ALTO "Socket $ROOTISH_SOCK acessível DENTRO do container: escape trivial para o host (ex.: docker run -v /:/host)."
+    finding ALTO "ソケット $ROOTISH_SOCK にコンテナの「内側」からアクセスできる: ホストへのエスケープは容易 (例: docker run -v /:/host)。"
   elif [ -n "$ROOTISH_SOCK" ] && [ "$IS_ROOT" = 0 ]; then
-    # o acesso via grupo docker já foi reportado: mesmo mecanismo, não duplica
+    # docker グループ経由のアクセスは報告済み: 同じ仕組みなので重複させない
     case "$ROOTISH_SOCK:$ROOT_EQ" in
       *docker.sock:*docker*) ROOTISH_SOCK='' ;;
-      *) finding ALTO "Socket $ROOTISH_SOCK gravável por você: quem fala com o daemon rootful controla o host como root." ;;
+      *) finding ALTO "ソケット $ROOTISH_SOCK に書き込める: rootful デーモンと通信できる者は、ホストを root として制御できる。" ;;
     esac
   fi
   if [ -r /var/run/secrets/kubernetes.io/serviceaccount/token ]; then
-    kv k8s_token "Token de ServiceAccount" "legível (conteúdo não exibido)"
-    finding INFO "Token de ServiceAccount do Kubernetes legível: este pod pode chamar a API do cluster com o RBAC dessa conta."
+    kv k8s_token "ServiceAccount トークン" "読み取り可 (内容は非表示)"
+    finding INFO "Kubernetes の ServiceAccount トークンが読み取れる: この Pod はそのアカウントの RBAC でクラスターの API を呼び出せる。"
   fi
-  if [ -r /etc/shadow ]; then _shd=sim; else _shd=não; fi
-  [ "$OS_FAMILY" = linux ] && kv shadow "Lê /etc/shadow" "$_shd"
+  if [ -r /etc/shadow ]; then _shd=可; else _shd=不可; fi
+  [ "$OS_FAMILY" = linux ] && kv shadow "/etc/shadow の読み取り" "$_shd"
   if [ "$OS_FAMILY" = darwin ]; then
     have csrutil && kvo sip "SIP (System Integrity Protection)" "$(tmo csrutil status 2>/dev/null | sed -n 's/.*status: *//p' | sed 's/\.$//')"
     have spctl && kvo gatekeeper "Gatekeeper" "$(tmo spctl --status 2>/dev/null | head -n1)"
@@ -1517,37 +1519,37 @@ EOF
   elif [ "$OS_FAMILY" = bsd ]; then
     _sl=$(sc kern.securelevel)
     case $_sl in
-      -1) kv securelevel "kern.securelevel" "-1 (inseguro: root pode tudo, inclusive alterar flags imutáveis)" ;;
-      0) kv securelevel "kern.securelevel" "0 (modo inseguro do boot)" ;;
-      1|2|3) kv securelevel "kern.securelevel" "$_sl (flags imutáveis e carga de módulos bloqueadas até para o root)" ;;
+      -1) kv securelevel "kern.securelevel" "-1 (非セキュア: root は immutable フラグの変更も含め何でもできる)" ;;
+      0) kv securelevel "kern.securelevel" "0 (起動時の非セキュアモード)" ;;
+      1|2|3) kv securelevel "kern.securelevel" "$_sl (immutable フラグの変更とモジュールのロードは root でも禁止)" ;;
       *) kvo securelevel "kern.securelevel" "$_sl" ;;
     esac
   fi
 
   if [ "$IS_ROOT" = 0 ]; then
-    PRIV_CLASS="usuário comum"
+    PRIV_CLASS="一般ユーザー"
     case $SUDO_LVL in
-      total_sem_senha) PRIV_CLASS="$PRIV_CLASS + sudo TOTAL sem senha (≡ root)" ;;
-      total) PRIV_CLASS="$PRIV_CLASS + sudo total (com senha)" ;;
-      restrito) PRIV_CLASS="$PRIV_CLASS + sudo restrito" ;;
+      total_sem_senha) PRIV_CLASS="$PRIV_CLASS + 無制限の sudo、パスワード不要 (root と同等)" ;;
+      total) PRIV_CLASS="$PRIV_CLASS + 無制限の sudo (パスワード必要)" ;;
+      restrito) PRIV_CLASS="$PRIV_CLASS + 制限付きの sudo" ;;
       senha)
         case " $U_GROUPS " in
-          *" sudo "*|*" wheel "*|*" admin "*) PRIV_CLASS="$PRIV_CLASS; provável sudo com senha (está em grupo de sudo)" ;;
-          *) PRIV_CLASS="$PRIV_CLASS; sudo pede senha (permissão desconhecida)" ;;
+          *" sudo "*|*" wheel "*|*" admin "*) PRIV_CLASS="$PRIV_CLASS; パスワード付きの sudo が使える可能性が高い (sudo 系グループに所属)" ;;
+          *) PRIV_CLASS="$PRIV_CLASS; sudo がパスワードを要求 (権限は不明)" ;;
         esac ;;
-      none) PRIV_CLASS="$PRIV_CLASS, sem sudo" ;;
-      '') [ "$WANT_SUDO" = 0 ] && PRIV_CLASS="$PRIV_CLASS; sudo não verificado (--no-sudo)" ;;
+      none) PRIV_CLASS="$PRIV_CLASS、sudo なし" ;;
+      '') [ "$WANT_SUDO" = 0 ] && PRIV_CLASS="$PRIV_CLASS; sudo 未確認 (--no-sudo)" ;;
     esac
-    [ -n "$ROOT_EQ" ] && PRIV_CLASS="$PRIV_CLASS; ≡ root via grupo $ROOT_EQ"
-    [ -n "$ROOTISH_SOCK" ] && PRIV_CLASS="$PRIV_CLASS; ≡ root via $ROOTISH_SOCK"
+    [ -n "$ROOT_EQ" ] && PRIV_CLASS="$PRIV_CLASS; グループ $ROOT_EQ 経由で root と同等"
+    [ -n "$ROOTISH_SOCK" ] && PRIV_CLASS="$PRIV_CLASS; $ROOTISH_SOCK 経由で root と同等"
   fi
-  [ -n "$PRIVILEGED_CT" ] && PRIV_CLASS="$PRIV_CLASS; container privilegiado"
-  kv classe "Classificação" "$PRIV_CLASS"
+  [ -n "$PRIVILEGED_CT" ] && PRIV_CLASS="$PRIV_CLASS; 特権コンテナ"
+  kv classe "分類" "$PRIV_CLASS"
   endsec
 }
 
 # =============================================================================
-# 5. Hardware: arquitetura, CPU, memória (efetiva sob cgroups), GPU
+# 5. ハードウェア: アーキテクチャ、CPU、メモリ (cgroups 下の実効値)、GPU
 # =============================================================================
 arm_impl() {
   case $1 in
@@ -1569,9 +1571,9 @@ arm_part() {
   esac
 }
 
-elf_arch() {  # binário ELF -> "arquitetura bits", lido do cabeçalho (independe do kernel)
+elf_arch() {  # ELF バイナリ -> "アーキテクチャ ビット数"。ヘッダーから読む (カーネルに依存しない)
   _eb=$(od -An -tu1 -N20 "$1" 2>/dev/null | tr -s ' \n' '  ')
-  # shellcheck disable=SC2086  # divisão em palavras intencional: bytes do cabeçalho
+  # shellcheck disable=SC2086  # 単語分割は意図的: ヘッダーのバイト列
   set -- $_eb
   [ $# -ge 20 ] && [ "$1" = 127 ] && [ "$2" = 69 ] && [ "$3" = 76 ] && [ "$4" = 70 ] || return 0
   _ecls=$5
@@ -1583,7 +1585,7 @@ elf_arch() {  # binário ELF -> "arquitetura bits", lido do cabeçalho (independ
   case $_ecls in 1) printf '%s 32' "$_ea" ;; 2) printf '%s 64' "$_ea" ;; esac
 }
 
-x86_level_flags() {  # níveis psABI x86-64 a partir de /proc/cpuinfo
+x86_level_flags() {  # /proc/cpuinfo から x86-64 psABI レベルを判定
   if ! { hasf cx16 && hasf lahf_lm && hasf popcnt && hasf sse4_1 && hasf sse4_2 && hasf ssse3; }; then printf 'x86-64 (v1)'; return; fi
   if ! { hasf avx && hasf avx2 && hasf bmi1 && hasf bmi2 && hasf f16c && hasf fma && hasf abm && hasf movbe && hasf xsave; }; then printf 'x86-64-v2'; return; fi
   if hasf avx512f && hasf avx512bw && hasf avx512cd && hasf avx512dq && hasf avx512vl; then printf 'x86-64-v4'; else printf 'x86-64-v3'; fi
@@ -1592,13 +1594,13 @@ x86_level_flags() {  # níveis psABI x86-64 a partir de /proc/cpuinfo
 pci_vendor() {
   case $1 in
     0x10de) printf 'NVIDIA' ;; 0x1002) printf 'AMD' ;; 0x8086) printf 'Intel' ;; 0x1af4) printf 'virtio' ;;
-    0x1234) printf 'QEMU (VGA emulada)' ;; 0x15ad) printf 'VMware' ;; 0x1414) printf 'Microsoft (Hyper-V)' ;;
+    0x1234) printf 'QEMU (エミュレートされた VGA)' ;; 0x15ad) printf 'VMware' ;; 0x1414) printf 'Microsoft (Hyper-V)' ;;
     0x1d0f) printf 'Amazon' ;; 0x1ae0) printf 'Google' ;; 0x1da3) printf 'Habana (Intel Gaudi)' ;;
     0x102b) printf 'Matrox' ;; 0x1a03) printf 'ASPEED (BMC)' ;; *) printf '%s' "$1" ;;
   esac
 }
 
-cg_dir() {  # ponto raiz caminho -> diretório do cgroup do processo
+cg_dir() {  # マウントポイント ルート パス -> プロセスの cgroup ディレクトリ
   _cr=$2
   [ "$_cr" = / ] && _cr=''
   _crel=${3#"$_cr"}
@@ -1606,7 +1608,7 @@ cg_dir() {  # ponto raiz caminho -> diretório do cgroup do processo
   printf '%s' "${_cdd%/}"
 }
 
-cg_walk() {  # ponto raiz caminho arquivo -> menor limite numérico até a raiz montada
+cg_walk() {  # マウントポイント ルート パス ファイル -> マウントのルートまで遡った最小の数値制限
   _wm=$1
   _wd=$(cg_dir "$1" "$2" "$3")
   _wmin=''
@@ -1622,7 +1624,7 @@ cg_walk() {  # ponto raiz caminho arquivo -> menor limite numérico até a raiz 
   printf '%s' "$_wmin"
 }
 
-cg_cpu_walk() {  # ponto raiz caminho v1|v2 -> menor cota de CPU (em CPUs)
+cg_cpu_walk() {  # マウントポイント ルート パス v1|v2 -> 最小の CPU クォータ (CPU 数換算)
   _qm=$1
   _qd=$(cg_dir "$1" "$2" "$3")
   _qmin=''
@@ -1643,7 +1645,7 @@ cg_cpu_walk() {  # ponto raiz caminho v1|v2 -> menor cota de CPU (em CPUs)
   printf '%s' "$_qmin"
 }
 
-cg1_mount() {  # controlador v1 -> "ponto raiz"
+cg1_mount() {  # v1 コントローラー -> "マウントポイント ルート"
   printf '%s\n' "$MOUNTINFO" | awk -v c="$1" '{ for (i = 7; i <= NF; i++) if ($i == "-") {
     if ($(i + 1) == "cgroup" && ("," $(i + 3) ",") ~ ("," c ",")) { print $5 " " $4; exit } break } }'
 }
@@ -1654,7 +1656,7 @@ cg_collect() {
   [ "$OS_KERNEL" = Linux ] || return 0
   _m2=$(printf '%s\n' "$MOUNTINFO" | awk '{ for (i = 7; i <= NF; i++) if ($i == "-") { if ($(i + 1) == "cgroup2") { print $5 " " $4; exit } break } }')
   _h1=$(printf '%s\n' "$MOUNTINFO" | awk '{ for (i = 7; i <= NF; i++) if ($i == "-") { if ($(i + 1) == "cgroup") { print 1; exit } break } }')
-  if [ -n "$_m2" ] && [ -n "$_h1" ]; then CG_VER="híbrido (v1 + v2)"
+  if [ -n "$_m2" ] && [ -n "$_h1" ]; then CG_VER="ハイブリッド (v1 + v2)"
   elif [ -n "$_m2" ]; then CG_VER=v2
   elif [ -n "$_h1" ]; then CG_VER=v1
   fi
@@ -1668,7 +1670,7 @@ cg_collect() {
   elif [ -n "$_h1" ]; then
     _mm=$(cg1_mount memory)
     if [ -n "$_mm" ]; then CG_MEM=$(cg_walk "${_mm%% *}" "${_mm#* }" "$(cg1_path memory)" memory.limit_in_bytes); fi
-    # v1 "sem limite" = PAGE_COUNTER_MAX (~2^63): descarta valores >= 2^62
+    # v1 の「無制限」= PAGE_COUNTER_MAX (~2^63): 2^62 以上の値は捨てる
     if [ -n "$CG_MEM" ] && ! num_lt "$CG_MEM" 4611686018427387904; then CG_MEM=''; fi
     _cm=$(cg1_mount cpu)
     if [ -n "$_cm" ]; then CG_CPU=$(cg_cpu_walk "${_cm%% *}" "${_cm#* }" "$(cg1_path cpu)" v1); fi
@@ -1680,7 +1682,7 @@ cg_collect() {
 }
 
 probe_hw() {
-  sec hardware "Arquitetura, CPU, memória e aceleradores"
+  sec hardware "アーキテクチャ、CPU、メモリ、アクセラレーター"
   case $K_MACH in
     x86_64|amd64) PLAT=linux/amd64 ;; aarch64|arm64) PLAT=linux/arm64 ;;
     armv7*) PLAT=linux/arm/v7 ;; armv6*) PLAT=linux/arm/v6 ;; i?86) PLAT=linux/386 ;;
@@ -1691,19 +1693,19 @@ probe_hw() {
   _uarch=''
   case $OS_FAMILY in
     darwin)
-      # sob Rosetta, uname -m diz x86_64; hw.optional.arm64 revela o hardware Apple Silicon
+      # Rosetta 下では uname -m は x86_64 を返す。hw.optional.arm64 で Apple Silicon と分かる
       _hwa=$K_MACH
       [ "$(sc hw.optional.arm64)" = 1 ] && _hwa=arm64
       case $_hwa in arm64) PLAT=linux/arm64 ;; *) PLAT=linux/amd64 ;; esac
-      PLAT="$PLAT (containers rodam numa VM Linux)"
+      PLAT="$PLAT (コンテナは Linux VM 内で動作)"
       _uarch=$K_MACH ;;
     bsd)
       _ma=$(sc hw.machine_arch)
       [ -n "$_ma" ] || _ma=$(sc hw.machine)
-      PLAT="$(lower "$OS_KERNEL")/${_ma:-$K_MACH} (containers Linux só numa VM bhyve/vmm ou via camada de compatibilidade)"
+      PLAT="$(lower "$OS_KERNEL")/${_ma:-$K_MACH} (Linux コンテナは bhyve/vmm の VM 内か互換レイヤー経由でのみ動く)"
       _uarch=${_ma:-$K_MACH} ;;
     linux) ;;
-    *) [ -n "$PLAT" ] && PLAT="$PLAT (containers Linux rodariam numa VM)" ;;
+    *) [ -n "$PLAT" ] && PLAT="$PLAT (Linux コンテナは VM 内で動かすことになる)" ;;
   esac
   if [ "$OS_FAMILY" = linux ]; then
     have dpkg && _uarch=$(dpkg --print-architecture 2>/dev/null)
@@ -1719,20 +1721,20 @@ probe_hw() {
   fi
   if [ -n "$_elf" ]; then
     [ -n "$_ubits" ] || _ubits=${_elf##* }
-    [ -n "$_uarch" ] || _uarch="${_elf% *} (cabeçalho ELF do shell)"
+    [ -n "$_uarch" ] || _uarch="${_elf% *} (シェルの ELF ヘッダーより)"
   fi
   USERBITS=$_ubits
   _kma=$K_MACH
-  [ "$OS_FAMILY" = darwin ] && [ "${_hwa:-$K_MACH}" != "$K_MACH" ] && _kma="${_hwa} (o uname -m deste processo diz $K_MACH: Rosetta 2)"
-  kv arq_kernel "Arquitetura do kernel" "$_kma"
-  kv arq_userland "Arquitetura do userland" "${_uarch:-?} (${_ubits:-?} bits)"
-  kv plataforma "Plataforma de imagem (OCI)" "$PLAT"
+  [ "$OS_FAMILY" = darwin ] && [ "${_hwa:-$K_MACH}" != "$K_MACH" ] && _kma="${_hwa} (このプロセスの uname -m は $K_MACH: Rosetta 2)"
+  kv arq_kernel "カーネルのアーキテクチャ" "$_kma"
+  kv arq_userland "ユーザーランドのアーキテクチャ" "${_uarch:-?} (${_ubits:-?} ビット)"
+  kv plataforma "OCI プラットフォーム" "$PLAT"
   case "$K_MACH:$_ubits" in
-    aarch64:32|x86_64:32) finding ATENCAO "Kernel $K_MACH com userland de 32 bits ($_uarch): binários e imagens devem casar com o userland, não com o kernel." ;;
+    aarch64:32|x86_64:32) finding ATENCAO "カーネルは $K_MACH だがユーザーランドは 32 ビット ($_uarch): バイナリとイメージはカーネルではなくユーザーランドに合わせること。" ;;
   esac
   _e=$(printf '\001\000' | od -An -tx2 2>/dev/null | tr -d ' \n')
   case $_e in 0001) ENDIAN=little-endian ;; 0100) ENDIAN=big-endian ;; *) ENDIAN='' ;; esac
-  kvo endianness "Ordem de bytes" "$ENDIAN"
+  kvo endianness "バイトオーダー" "$ENDIAN"
 
   CPU_MODEL=$(lscpu_get 'Model name')
   [ -n "$CPU_MODEL" ] || CPU_MODEL=$(printf '%s\n' "$CPUINFO" | awk '/^(model name|Model|Hardware|cpu model|uarch)[ \t]*:/ { sub(/^[^:]*:[ \t]*/, ""); print; exit }')
@@ -1742,12 +1744,12 @@ probe_hw() {
     _armd=$(arm_impl "$_impl")
     [ "$_impl" = 0x41 ] && _armd="$_armd $(arm_part "$_part")"
     [ -n "$CPU_MODEL" ] || CPU_MODEL=$_armd
-    kv cpu_arm "Núcleo ARM (MIDR)" "$_armd (implementer $_impl, part $_part)"
+    kv cpu_arm "ARM コア (MIDR)" "$_armd (implementer $_impl, part $_part)"
   fi
   [ "$OS_FAMILY" = darwin ] && CPU_MODEL=$(sc machdep.cpu.brand_string)
   [ "$OS_FAMILY" = bsd ] && CPU_MODEL=$(sc hw.model)
   _vendor=$(lscpu_get 'Vendor ID')
-  kv cpu_modelo "Modelo da CPU" "$CPU_MODEL${_vendor:+ ($_vendor)}"
+  kv cpu_modelo "CPU モデル" "$CPU_MODEL${_vendor:+ ($_vendor)}"
   _online=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
   _np=''
   have nproc && _np=$(nproc 2>/dev/null)
@@ -1755,23 +1757,23 @@ probe_hw() {
   if [ "$OS_FAMILY" = bsd ]; then _np=$(sc hw.ncpuonline); [ -n "$_np" ] || _np=$(sc hw.ncpu); _online=$_np; fi
   _logical=$(printf '%s\n' "$CPUINFO" | grep -c '^processor')
   NCPU=${_np:-${_online:-$_logical}}
-  kv cpus "CPUs utilizáveis (afinidade)" "${NCPU:-?}${_online:+ de $_online online}"
+  kv cpus "使用可能な CPU (アフィニティ)" "${NCPU:-?}${_online:+ (オンライン $_online 個中)}"
   _sock=$(lscpu_get 'Socket(s)')
-  kvo topologia "Topologia" "${_sock:+$_sock soquete(s) x $(lscpu_get 'Core(s) per socket') núcleo(s) x $(lscpu_get 'Thread(s) per core') thread(s)}"
+  kvo topologia "トポロジー" "${_sock:+$_sock ソケット x $(lscpu_get 'Core(s) per socket') コア x $(lscpu_get 'Thread(s) per core') スレッド}"
   if [ "$OS_FAMILY" = darwin ]; then
-    # Apple Silicon: níveis de desempenho (P) e eficiência (E) — importa para dimensionar workers
+    # Apple Silicon: 高性能 (P) コアと高効率 (E) コアの区別 — ワーカー数の見積もりに影響する
     _pp=$(sc hw.perflevel0.physicalcpu); _pe=$(sc hw.perflevel1.physicalcpu)
     _ph=$(sc hw.physicalcpu)
-    if isnum "$_pp" && isnum "$_pe"; then kv topologia_apple "Núcleos físicos" "$_ph (${_pp} de desempenho + ${_pe} de eficiência)"
-    else kvo topologia_apple "Núcleos físicos" "$_ph"; fi
+    if isnum "$_pp" && isnum "$_pe"; then kv topologia_apple "物理コア" "$_ph (高性能 ${_pp} + 高効率 ${_pe})"
+    else kvo topologia_apple "物理コア" "$_ph"; fi
   fi
-  kvo numa "Nós NUMA" "$(lscpu_get 'NUMA node(s)')"
-  kvo l3 "Cache L3" "$(lscpu_get 'L3 cache')"
+  kvo numa "NUMA ノード数" "$(lscpu_get 'NUMA node(s)')"
+  kvo l3 "L3 キャッシュ" "$(lscpu_get 'L3 cache')"
   X86LVL=''
   if [ "$OS_FAMILY" != linux ]; then
     case $K_MACH in
       x86_64|amd64)
-        case $CPU_FLAGS in *[a-z]*) X86LVL="$(x86_level_flags) (pelas flags da CPU)"; kv x86_nivel "Nível de microarquitetura" "$X86LVL" ;; esac ;;
+        case $CPU_FLAGS in *[a-z]*) X86LVL="$(x86_level_flags) (CPU フラグより)"; kv x86_nivel "マイクロアーキテクチャレベル" "$X86LVL" ;; esac ;;
     esac
   elif [ "$K_MACH" = x86_64 ]; then
     for _ld in /lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib/ld-linux-x86-64.so.2; do
@@ -1779,18 +1781,18 @@ probe_hw() {
       _lv=$("$_ld" --help 2>/dev/null </dev/null | sed -n 's/^[[:space:]]*\(x86-64-v[0-9]\) (supported.*/\1/p' | head -n1)
       if [ -n "$_lv" ]; then X86LVL="$_lv (glibc-hwcaps)"; break; fi
     done
-    [ -n "$X86LVL" ] || X86LVL="$(x86_level_flags) (pelas flags da CPU)"
-    kv x86_nivel "Nível de microarquitetura" "$X86LVL"
+    [ -n "$X86LVL" ] || X86LVL="$(x86_level_flags) (CPU フラグより)"
+    kv x86_nivel "マイクロアーキテクチャレベル" "$X86LVL"
   fi
   _fl=''
   for _f in avx avx2 avx512f avx512_bf16 avx512_vnni amx_tile amx_bf16 aes sha_ni vmx svm asimd sve sve2 sha2 atomics; do
     hasf "$_f" && _fl="$_fl $_f"
   done
-  kvo flags "Extensões relevantes" "${_fl# }"
+  kvo flags "主な命令セット拡張" "${_fl# }"
   if hasf vmx || hasf svm; then
     if hasf vmx; then _vt=VT-x; else _vt=AMD-V; fi
-    if [ -n "$HV_FLAG" ]; then _vt="$_vt exposta a esta VM (virtualização aninhada possível)"; fi
-    kv virt_hw "Virtualização por hardware" "$_vt"
+    if [ -n "$HV_FLAG" ]; then _vt="$_vt をこの VM に公開 (ネストされた仮想化が可能)"; fi
+    kv virt_hw "ハードウェア仮想化支援" "$_vt"
   fi
 
   _mt='' _ma='' _swt='' _swf=''
@@ -1810,48 +1812,48 @@ probe_hw() {
       _ms=$(sc hw.physmem64)
       isnum "$_ms" || _ms=$(sc hw.physmem)
       isnum "$_ms" && _mt=$(awk -v b="$_ms" 'BEGIN { printf "%d", b / 1024 }')
-      if have swapinfo; then _swtxt=$(tmo swapinfo -k 2>/dev/null | awk 'NR > 1 { t += $2; u += $3 } END { if (t > 0) printf "%d KiB total, %d KiB em uso", t, u }')
+      if have swapinfo; then _swtxt=$(tmo swapinfo -k 2>/dev/null | awk 'NR > 1 { t += $2; u += $3 } END { if (t > 0) printf "合計 %d KiB、使用中 %d KiB", t, u }')
       elif have swapctl; then _swtxt=$(tmo swapctl -s -k 2>/dev/null | head -n1)
       fi ;;
   esac
-  kv ram "RAM (visão do kernel)" "$(hb "$_mt" 1024) total${_ma:+; $(hb "$_ma" 1024) disponível}"
+  kv ram "RAM (カーネルから見た値)" "合計 $(hb "$_mt" 1024)${_ma:+; 利用可能 $(hb "$_ma" 1024)}"
   if [ "$OS_FAMILY" = linux ]; then
-    if isnum "$_swt" && [ "$_swt" -gt 0 ]; then kv swap "Swap" "$(hb "$_swt" 1024) ($(hb "$_swf" 1024) livre)"; else kv swap "Swap" "nenhum"; fi
+    if isnum "$_swt" && [ "$_swt" -gt 0 ]; then kv swap "スワップ" "$(hb "$_swt" 1024) (空き $(hb "$_swf" 1024))"; else kv swap "スワップ" "なし"; fi
   else
-    kvo swap "Swap" "$_swtxt"
+    kvo swap "スワップ" "$_swtxt"
   fi
   cg_collect
   kvo cgroup "cgroups" "$CG_VER"
   _cgm=''
   [ -n "$CG_MEM" ] && _cgm=$(hb "$CG_MEM")
-  kvo cg_mem "Limite de memória (cgroup)" "$_cgm"
-  kvo cg_cpu "Cota de CPU (cgroup)" "${CG_CPU:+$CG_CPU CPU}"
-  kvo cg_cpuset "cpuset efetivo" "$CG_CPUSET"
-  kvo cg_pids "Limite de processos (cgroup)" "$CG_PIDS"
-  CPU_EFF_SUM="${NCPU:-?} CPU(s)${CPU_MODEL:+ — $CPU_MODEL}"
+  kvo cg_mem "メモリ上限 (cgroup)" "$_cgm"
+  kvo cg_cpu "CPU クォータ (cgroup)" "${CG_CPU:+$CG_CPU CPU}"
+  kvo cg_cpuset "実効 cpuset" "$CG_CPUSET"
+  kvo cg_pids "プロセス数の上限 (cgroup)" "$CG_PIDS"
+  CPU_EFF_SUM="${NCPU:-?} CPU${CPU_MODEL:+ — $CPU_MODEL}"
   if [ -n "$CG_CPU" ] && isnum "$NCPU" && num_lt "$CG_CPU" "$NCPU"; then
-    CPU_EFF_SUM="$CPU_EFF_SUM; cota do cgroup: $CG_CPU CPU"
-    finding ATENCAO "Cota de CPU do cgroup ($CG_CPU) menor que as CPUs visíveis ($NCPU): nproc e os.cpu_count() superestimam; dimensione threads/workers pela cota."
+    CPU_EFF_SUM="$CPU_EFF_SUM; cgroup のクォータ: $CG_CPU CPU"
+    finding ATENCAO "cgroup の CPU クォータ ($CG_CPU) が可視 CPU 数 ($NCPU) より小さい: nproc や os.cpu_count() は過大評価する。スレッド/ワーカー数はクォータを基準に決めること。"
   fi
   MEM_EFF_SUM=$(hb "$_mt" 1024)
   if [ -n "$CG_MEM" ] && isnum "$_mt" && awk -v l="$CG_MEM" -v t="$_mt" 'BEGIN { exit !(l < t * 1024 * 0.95) }'; then
-    MEM_EFF_SUM="$(hb "$CG_MEM") (limite do cgroup; o kernel mostra $(hb "$_mt" 1024))"
-    finding ATENCAO "Limite de memória do cgroup ($(hb "$CG_MEM")) abaixo da RAM visível ($(hb "$_mt" 1024)): free/top mostram a RAM da máquina, mas o OOM killer age no limite do cgroup."
+    MEM_EFF_SUM="$(hb "$CG_MEM") (cgroup の上限。カーネル上は $(hb "$_mt" 1024))"
+    finding ATENCAO "cgroup のメモリ上限 ($(hb "$CG_MEM")) が可視 RAM ($(hb "$_mt" 1024)) を下回る: free/top はマシンの RAM を表示するが、OOM killer は cgroup の上限で発動する。"
   fi
 
-  # --- GPU e aceleradores ---
+  # --- GPU とアクセラレーター ---
   GPU_SUM=''
   if have nvidia-smi; then
     _q=$(tmo nvidia-smi --query-gpu=index,name,driver_version,memory.total,compute_cap --format=csv,noheader 2>/dev/null)
     [ -n "$_q" ] || _q=$(tmo nvidia-smi --query-gpu=index,name,driver_version,memory.total --format=csv,noheader 2>/dev/null)
     _cuda=$(tmo nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version: *\([0-9.]*\).*/\1/p' | head -n1)
     if [ -n "$_q" ]; then
-      blk gpus "GPUs NVIDIA (índice, nome, driver, memória, compute cap.)" "$_q"
+      blk gpus "NVIDIA GPU (番号、名前、ドライバー、メモリ、compute cap.)" "$_q"
       _gn=$(printf '%s\n' "$_q" | awk 'NF { n++ } END { print n + 0 }')
       _gname=$(printf '%s\n' "$_q" | head -n1 | cut -d, -f2 | sed 's/^ *//')
-      GPU_SUM="${_gn}x $_gname${_cuda:+ (o driver suporta CUDA até $_cuda)}"
+      GPU_SUM="${_gn}x $_gname${_cuda:+ (ドライバーは CUDA $_cuda まで対応)}"
     else
-      kv gpus "GPUs NVIDIA" "nvidia-smi presente, mas falhou (driver ausente ou sem acesso ao dispositivo)"
+      kv gpus "NVIDIA GPU" "nvidia-smi はあるが失敗 (ドライバーがないか、デバイスへのアクセス権がない)"
     fi
   fi
   if [ "$OS_FAMILY" = darwin ] && have system_profiler; then
@@ -1860,78 +1862,78 @@ probe_hw() {
     _gco=$(printf '%s\n' "$_spd" | sed -n 's/^ *Total Number of Cores: *//p' | head -n1)
     _gme=$(printf '%s\n' "$_spd" | sed -n 's/^ *Metal[^:]*: *//p' | head -n1)
     if [ -n "$_gch" ]; then
-      kv gpu_mac "GPU" "$_gch${_gco:+, $_gco núcleos}${_gme:+; Metal: $_gme}"
-      GPU_SUM="$_gch${_gco:+ ($_gco núcleos)}"
-      case $_gch in Apple*) GPU_SUM="$GPU_SUM; memória unificada; aceleração via Metal/MPS, sem CUDA" ;; esac
+      kv gpu_mac "GPU" "$_gch${_gco:+, $_gco コア}${_gme:+; Metal: $_gme}"
+      GPU_SUM="$_gch${_gco:+ ($_gco コア)}"
+      case $_gch in Apple*) GPU_SUM="$GPU_SUM; ユニファイドメモリ。高速化は Metal/MPS 経由 (CUDA なし)" ;; esac
     fi
   fi
-  kvo cuda_driver "Teto de CUDA do driver" "$_cuda"
-  if [ -r /proc/driver/nvidia/version ]; then kvo nv_kernel "Driver NVIDIA (kernel)" "$(rd /proc/driver/nvidia/version)"; fi
+  kvo cuda_driver "ドライバーが対応する CUDA の上限" "$_cuda"
+  if [ -r /proc/driver/nvidia/version ]; then kvo nv_kernel "NVIDIA ドライバー (カーネル)" "$(rd /proc/driver/nvidia/version)"; fi
   have nvcc && kvo cuda_toolkit "CUDA toolkit (nvcc)" "$(tmo nvcc --version 2>/dev/null | sed -n 's/.*release \([0-9.]*\).*/\1/p')"
   kvo nv_visible "NVIDIA_VISIBLE_DEVICES" "${NVIDIA_VISIBLE_DEVICES:-}"
   _devs=''
   for _d in /dev/nvidia[0-9]* /dev/kfd /dev/dri/renderD*; do [ -e "$_d" ] && _devs="$_devs ${_d#/dev/}"; done
-  kvo dev_gpu "Dispositivos de GPU em /dev" "${_devs# }"
+  kvo dev_gpu "/dev の GPU デバイス" "${_devs# }"
   _pci=''
   [ "$OS_FAMILY" = linux ] && for _p in /sys/bus/pci/devices/*; do
     [ -r "$_p/class" ] || continue
     _cls=$(rd "$_p/class")
     case $_cls in 0x0300*|0x0302*|0x0380*|0x1200*) ;; *) continue ;; esac
     _ven=$(rd "$_p/vendor"); _dev=$(rd "$_p/device")
-    _pci="$_pci${_p##*/}  $(pci_vendor "$_ven") [${_ven#0x}:${_dev#0x}] classe ${_cls#0x}$NL"
+    _pci="$_pci${_p##*/}  $(pci_vendor "$_ven") [${_ven#0x}:${_dev#0x}] クラス ${_cls#0x}$NL"
   done
-  if [ -n "$_pci" ]; then blk pci_gpu "PCI: vídeo, 3D e aceleradores" "$_pci"
-  elif [ "$OS_FAMILY" = linux ] && [ -d /sys/bus/pci/devices ]; then kv pci_gpu "PCI: vídeo, 3D e aceleradores" "nenhum"
+  if [ -n "$_pci" ]; then blk pci_gpu "PCI: ビデオ/3D/アクセラレーター" "$_pci"
+  elif [ "$OS_FAMILY" = linux ] && [ -d /sys/bus/pci/devices ]; then kv pci_gpu "PCI: ビデオ/3D/アクセラレーター" "なし"
   fi
-  [ -z "$GPU_SUM" ] && [ -n "$_pci" ] && GPU_SUM="dispositivo(s) PCI de vídeo/aceleração presentes (sem nvidia-smi)"
+  [ -z "$GPU_SUM" ] && [ -n "$_pci" ] && GPU_SUM="ビデオ/アクセラレーターの PCI デバイスあり (nvidia-smi なし)"
   endsec
 }
 
 # =============================================================================
-# 6. Armazenamento
+# 6. ストレージ
 # =============================================================================
 probe_storage() {
-  sec armazenamento "Armazenamento e sistemas de arquivos"
-  [ -n "$ROOT_FST" ] && kv raiz "Raiz (/)" "$ROOT_FST em $ROOT_SRC"
+  sec armazenamento "ストレージとファイルシステム"
+  [ -n "$ROOT_FST" ] && kv raiz "ルート (/)" "$ROOT_SRC 上の $ROOT_FST"
   ROOT_USE=''
-  # df faz statfs em cada montagem: um NFS/CIFS/FUSE travado o prenderia para sempre
+  # df は各マウントに statfs を発行する: 応答しない NFS/CIFS/FUSE があると永久に止まりうる
   _dfl=$(tmo df -kP / 2>/dev/null | awk 'NR == 2 { print $2, $3, $4, $5 }')
   if [ -n "$_dfl" ]; then
     read -r _dt _du _da _dp <<EOF
 $_dfl
 EOF
-    ROOT_USE="$(hb "$_du" 1024) usados de $(hb "$_dt" 1024) ($_dp); $(hb "$_da" 1024) livres"
-    # df calcula o % como usado/(usado+livre); a diferença para o total é reserva
+    ROOT_USE="$(hb "$_dt" 1024) 中 $(hb "$_du" 1024) 使用 ($_dp); 空き $(hb "$_da" 1024)"
+    # df の % は 使用/(使用+空き) で計算する。合計との差は予約領域
     _drs=$(awk -v t="$_dt" -v u="$_du" -v a="$_da" 'BEGIN { r = t - u - a; if (t > 0 && r > t * 0.06) printf "%d", r }')
     if [ -n "$_drs" ]; then
       case $ROOT_FST in
-        apfs) _drw="usados por outros volumes do mesmo contêiner APFS" ;;
-        zfs|btrfs) _drw="usados por outros datasets/subvolumes do mesmo pool" ;;
-        *) _drw="reservados pelo sistema de arquivos (indisponíveis a este usuário)" ;;
+        apfs) _drw="は同じ APFS コンテナ内の他ボリュームが使用中" ;;
+        zfs|btrfs) _drw="は同じプール内の他のデータセット/サブボリュームが使用中" ;;
+        *) _drw="はファイルシステムの予約領域 (このユーザーは使えない)" ;;
       esac
       ROOT_USE="$ROOT_USE; $(hb "$_drs" 1024) $_drw"
     fi
-    kv raiz_uso "Uso de /" "$ROOT_USE"
+    kv raiz_uso "/ の使用量" "$ROOT_USE"
     _pct=${_dp%\%}
-    if isnum "$_pct" && [ "$_pct" -ge 90 ]; then finding ATENCAO "Disco raiz com $_dp de uso."; fi
+    if isnum "$_pct" && [ "$_pct" -ge 90 ]; then finding ATENCAO "ルートディスクの使用率が $_dp。"; fi
   fi
   if [ "$OS_FAMILY" = linux ]; then
     _di=$(tmo df -iP / 2>/dev/null | awk 'NR == 2 { print $5 }')
   else
-    # BSD/macOS: "df -i" acrescenta colunas; localiza "%iused" pelo cabeçalho
+    # BSD/macOS: "df -i" は列が増える。ヘッダーから "%iused" の位置を探す
     _di=$(tmo df -i / 2>/dev/null | awk 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "%iused") c = i } NR == 2 && c { print $c }')
   fi
-  kvo raiz_inodes "Inodes usados em /" "$_di"
+  kvo raiz_inodes "/ の inode 使用率" "$_di"
   _dip=${_di%\%}
   if isnum "$_dip" && [ "$_dip" -ge 90 ]; then
-    finding ATENCAO "Inodes de / em $_di: arquivos pequenos (camadas de imagem, caches) esgotam o disco antes do espaço."
+    finding ATENCAO "/ の inode 使用率が $_di: 小さなファイル (イメージのレイヤー、キャッシュ) は容量より先に inode を使い切る。"
   fi
   _shm=$(mnt_of /dev/shm)
   _shmk=$(printf '%s' "$_shm" | sed -n 's/.*size=\([0-9][0-9]*\)k.*/\1/p')
   if isnum "$_shmk"; then
     kv shm "/dev/shm" "$(hb "$_shmk" 1024)"
     if [ "$_shmk" -le 262144 ]; then
-      finding ATENCAO "/dev/shm tem só $(hb "$_shmk" 1024): PyTorch DataLoader (num_workers>0), NCCL e afins precisam de mais (Docker: --shm-size=8g ou --ipc=host)."
+      finding ATENCAO "/dev/shm が $(hb "$_shmk" 1024) しかない: PyTorch DataLoader (num_workers>0) や NCCL などはもっと必要 (Docker: --shm-size=8g または --ipc=host)。"
     fi
   fi
   _dft=$(tmo df -kP 2>/dev/null | awk '
@@ -1940,13 +1942,13 @@ EOF
     NR > 1 && $2 > 0 && $6 !~ /^\/(proc|sys|run|snap|etc)(\/|$)/ && ($6 !~ /^\/dev(\/|$)/ || $6 == "/dev/shm") &&
     $6 !~ /^\/System\/Volumes\/(VM|Preboot|Update|xarts|iSCPreboot|Hardware)$/ && $6 !~ /^\/Library\/Developer\/CoreSimulator/ {
       printf "%-26s %10s %10s %5s  %s\n", $6, h($2), h($3), $5, $1 }')
-  blk df "Sistemas de arquivos (ponto, total, usado, uso, origem)" "$_dft"
+  blk df "ファイルシステム (マウントポイント、合計、使用、使用率、ソース)" "$_dft"
   _bd=''
   if [ "$OS_FAMILY" = linux ] && have lsblk; then
     _bd=$(tmo lsblk -dno NAME,SIZE,ROTA,TYPE,MODEL 2>/dev/null | awk 'NF >= 4 && $1 !~ /^(loop|ram)/ {
       k = ($3 == "1") ? "HDD" : "SSD"
-      if ($1 ~ /^(vd|xvd)/) k = "disco virtual (virtio/xen)"; else if ($1 ~ /^nvme/) k = "NVMe"
-      else if ($1 ~ /^zram/) k = "zram (swap comprimida em RAM)"; else if ($1 ~ /^mmcblk/) k = "SD/eMMC"
+      if ($1 ~ /^(vd|xvd)/) k = "仮想ディスク (virtio/xen)"; else if ($1 ~ /^nvme/) k = "NVMe"
+      else if ($1 ~ /^zram/) k = "zram (RAM 上の圧縮スワップ)"; else if ($1 ~ /^mmcblk/) k = "SD/eMMC"
       m = ""; for (i = 5; i <= NF; i++) m = m " " $i
       printf "%-10s %8s  %s%s\n", $1, $2, k, m }')
   elif [ "$OS_FAMILY" = darwin ] && have diskutil; then
@@ -1956,7 +1958,7 @@ EOF
     [ -n "$_kd" ] || _kd=$(sc hw.disknames | tr ',' ' ' | sed 's/:[^ ]*//g')
     _bd=$(printf '%s\n' "$_kd" | tr ' ' '\n' | awk 'NF')
     if have zpool; then
-      _zp=$(tmo zpool list -H -o name,size,alloc,free,health 2>/dev/null | awk -F "$TAB" 'NF { print "zpool " $1 ": " $2 " (usado " $3 ", livre " $4 ", " $5 ")" }')
+      _zp=$(tmo zpool list -H -o name,size,alloc,free,health 2>/dev/null | awk -F "$TAB" 'NF { print "zpool " $1 ": " $2 " (使用 " $3 ", 空き " $4 ", " $5 ")" }')
       [ -n "$_zp" ] && _bd="$_bd$NL$_zp"
     fi
   elif [ -d /sys/block ]; then
@@ -1966,30 +1968,30 @@ EOF
       case $_bn in loop*|ram*) continue ;; esac
       _bs=$(rd "$_b/size")
       if [ "$(rd "$_b/queue/rotational")" = 1 ]; then _brt=HDD; else _brt=SSD; fi
-      case $_bn in vd*|xvd*) _brt="disco virtual (virtio/xen)" ;; nvme*) _brt=NVMe ;; zram*) _brt=zram ;; mmcblk*) _brt=SD/eMMC ;; esac
+      case $_bn in vd*|xvd*) _brt="仮想ディスク (virtio/xen)" ;; nvme*) _brt=NVMe ;; zram*) _brt=zram ;; mmcblk*) _brt=SD/eMMC ;; esac
       _bd="$_bd$_bn $(isnum "$_bs" && hb "$_bs" 512) $_brt $(rd "$_b/device/model")$NL"
     done
   fi
-  blk blocos "Dispositivos de bloco" "$_bd"
+  blk blocos "ブロックデバイス" "$_bd"
   _mnts=$(printf '%s\n' "$MOUNTINFO" | awk '
     { mp = $5; o = $6; t = ""; s = ""
       for (i = 7; i <= NF; i++) if ($i == "-") { t = $(i + 1); s = $(i + 2); break }
       if (t ~ /^(proc|sysfs|cgroup|cgroup2|devpts|mqueue|securityfs|debugfs|tracefs|pstore|bpf|configfs|fusectl|hugetlbfs|autofs|binfmt_misc|efivarfs|nsfs|rpc_pipefs|selinuxfs|devtmpfs|devfs|fdescfs|procfs|linprocfs|linsysfs)$/) next
       if (mp ~ /^\/(proc|sys)(\/|$)/) next
       printf "%s  [%s]  %s  (%s)\n", mp, t, s, o }')
-  blk montagens "Montagens relevantes (ponto [tipo] origem (opções))" "$_mnts"
+  blk montagens "主なマウント (マウントポイント [種別] ソース (オプション))" "$_mnts"
   _netfs=$(printf '%s\n' "$MOUNTINFO" | awk '
     { t = ""; s = ""; for (i = 7; i <= NF; i++) if ($i == "-") { t = $(i + 1); s = $(i + 2); break }
       if (t ~ /^(nfs|nfs4|cifs|smb3|smbfs|ceph|glusterfs|9p|virtiofs|lustre|gpfs|beegfs)$/ || t ~ /^fuse\.(sshfs|s3fs|rclone|juicefs|gcsfuse|goofys|grpcfuse)/ || t ~ /^(smbfs|afpfs|webdav|macfuse|osxfuse|fusefs)/) print $5 " <- " s " [" t "]" }')
-  blk fs_rede "Sistemas de arquivos de rede/compartilhados" "$_netfs"
+  blk fs_rede "ネットワーク/共有ファイルシステム" "$_netfs"
   _swp=''
   [ "$OS_FAMILY" = linux ] && [ -r /proc/swaps ] && _swp=$(awk 'NR > 1 { print $1, $2, $3 " KiB" }' /proc/swaps)
-  kvo swaps "Dispositivos de swap" "$_swp"
+  kvo swaps "スワップデバイス" "$_swp"
   endsec
 }
 
 # =============================================================================
-# 7. Rede
+# 7. ネットワーク
 # =============================================================================
 iface_addrs() {
   if [ -n "$IP_OK" ]; then
@@ -2001,7 +2003,7 @@ iface_addrs() {
   fi
 }
 
-bsd_ifaces() {  # ifconfig de BSD/macOS -> "nome [estado] mac=... -> endereços"
+bsd_ifaces() {  # BSD/macOS の ifconfig -> "名前 [状態] mac=... -> アドレス"
   ifconfig -a 2>/dev/null | awk '
     function flush() { if (n != "") print n " [" st "]" (mac != "" ? " mac=" mac : "") (a != "" ? " -> " a : "") }
     /^[a-zA-Z0-9]/ { flush(); n = $1; sub(/:$/, "", n); st = (index($0, "<UP") || index($0, ",UP")) ? "up" : "down"; mac = ""; a = "" }
@@ -2011,7 +2013,7 @@ bsd_ifaces() {  # ifconfig de BSD/macOS -> "nome [estado] mac=... -> endereços"
     END { flush() }'
 }
 
-proc_listen() {  # fallback sem ss/netstat: decodifica /proc/net/{tcp,tcp6,udp,udp6}
+proc_listen() {  # ss/netstat がない場合の代替: /proc/net/{tcp,tcp6,udp,udp6} をデコードする
   for _pf in tcp tcp6 udp udp6; do
     [ -r "/proc/net/$_pf" ] || continue
     awk -v proto="$_pf" '
@@ -2030,7 +2032,7 @@ proc_listen() {  # fallback sem ss/netstat: decodifica /proc/net/{tcp,tcp6,udp,u
   done
 }
 
-fetch_ip() {  # 4|6 -> IP público visto por serviços externos (só com --public-ip)
+fetch_ip() {  # 4|6 -> 外部サービスから見たグローバル IP (--public-ip 指定時のみ)
   if [ "$1" = 6 ]; then _fu="https://api6.ipify.org https://ifconfig.me/ip https://icanhazip.com"
   else _fu="https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com"; fi
   for _u in $_fu; do
@@ -2047,14 +2049,14 @@ fetch_ip() {  # 4|6 -> IP público visto por serviços externos (só com --publi
 }
 
 probe_net() {
-  sec rede "Rede"
-  kv hostname "Hostname" "$HOST_N"
+  sec rede "ネットワーク"
+  kv hostname "ホスト名" "$HOST_N"
   _fq=''
   have hostname && _fq=$(tmo hostname -f 2>/dev/null)
   [ -n "$_fq" ] && [ "$_fq" != "$HOST_N" ] && kv fqdn "FQDN" "$_fq"
   _mid=$(rd /etc/machine-id)
   [ -n "$_mid" ] || _mid=$(rd /etc/hostid)
-  [ -n "$_mid" ] && kv machine_id "machine-id (8 primeiros)" "$(printf '%.8s' "$_mid") (distingue instalações; clones de VM costumam repeti-lo)"
+  [ -n "$_mid" ] && kv machine_id "machine-id (先頭 8 文字)" "$(printf '%.8s' "$_mid") (インストールを識別する。VM のクローンでは重複しがち)"
   IP_OK=''
   [ "$OS_FAMILY" = linux ] && have ip && ip -o addr show >/dev/null 2>&1 && IP_OK=1
   IFACES=''
@@ -2067,7 +2069,7 @@ probe_net() {
       elif [ -d "$_n/wireless" ]; then _k=wifi
       elif [ -d "$_n/bridge" ]; then _k=bridge
       elif [ -e "$_n/device" ]; then _k=nic
-      else case $_i in veth*) _k=veth ;; tun*|tap*|wg*|tailscale*|zt*) _k=túnel ;; *) _k=virtual ;; esac
+      else case $_i in veth*) _k=veth ;; tun*|tap*|wg*|tailscale*|zt*) _k=tunnel ;; *) _k=virtual ;; esac
       fi
       _drv=''
       if have readlink && [ -L "$_n/device/driver" ]; then _drv=$(readlink "$_n/device/driver"); _drv=${_drv##*/}; fi
@@ -2078,21 +2080,21 @@ probe_net() {
   elif have ifconfig; then
     IFACES=$(bsd_ifaces)
   fi
-  blk interfaces "Interfaces" "$IFACES"
+  blk interfaces "インターフェース" "$IFACES"
   if [ "$OS_KERNEL" = Linux ] && [ -z "$IP_OK" ] && ! have ifconfig; then
     _v4=''
     [ -r /proc/net/fib_trie ] && _v4=$(awk '/32 host/ { print f } { f = $2 }' /proc/net/fib_trie | sort -u | tr '\n' ' ')
-    kvo ipv4_locais "IPv4 locais (fib_trie)" "$_v4"
+    kvo ipv4_locais "ローカル IPv4 (fib_trie)" "$_v4"
     _v6=''
     [ -r /proc/net/if_inet6 ] && _v6=$(awk '{ a = ""; for (i = 1; i <= 32; i += 4) a = a (i > 1 ? ":" : "") substr($1, i, 4); printf "%s %s; ", $6, a }' /proc/net/if_inet6)
-    kvo ipv6_locais "IPv6 locais (if_inet6)" "$_v6"
+    kvo ipv6_locais "ローカル IPv6 (if_inet6)" "$_v6"
   fi
 
   DEF4='' DEF6='' EGRESS4='' EGRESS4_DEV='' EGRESS6='' _rt=''
   if [ -n "$IP_OK" ]; then
     DEF4=$(ip -4 route show default 2>/dev/null | head -n1)
     DEF6=$(ip -6 route show default 2>/dev/null | head -n1)
-    # "ip route get" só consulta a tabela de rotas do kernel: nenhum pacote sai.
+    # "ip route get" はカーネルのルーティングテーブルを引くだけで、パケットは一切送出しない。
     _rg=$(ip -4 route get 1.1.1.1 2>/dev/null | head -n1)
     EGRESS4=$(printf '%s' "$_rg" | sed -n 's/.* src \([0-9.]*\).*/\1/p')
     EGRESS4_DEV=$(printf '%s' "$_rg" | sed -n 's/.* dev \([^ ]*\).*/\1/p')
@@ -2106,8 +2108,8 @@ probe_net() {
       NR > 1 { printf "%s/%d via %s dev %s\n", ip($2), bits($8), ip($3), $1 }' /proc/net/route)
     DEF4=$(printf '%s\n' "$_rt" | awk '/^0\.0\.0\.0\/0 / { print; exit }')
     EGRESS4_DEV=$(printf '%s' "$DEF4" | sed -n 's/.* dev \([^ ]*\).*/\1/p')
-    # sem "ip route get": o IP de saída é o endereço local que cai na sub-rede
-    # conectada da interface da rota padrão (aritmética inteira; awk POSIX não tem AND)
+    # "ip route get" がない場合: 送信元 IP は、既定ルートのインターフェースに直結した
+    # サブネットに属するローカルアドレス (整数演算で判定。POSIX の awk には AND がない)
     if [ -n "$EGRESS4_DEV" ] && [ -r /proc/net/fib_trie ]; then
       _lips=$(awk '/32 host/ { print f } { f = $2 }' /proc/net/fib_trie | sort -u | tr '\n' ' ')
       EGRESS4=$(printf '%s\n' "$_rt" | awk -v dev="$EGRESS4_DEV" -v ips="$_lips" '
@@ -2126,17 +2128,17 @@ probe_net() {
     fi
     have netstat && _rt=$(tmo netstat -rn -f inet 2>/dev/null | awk 'NF >= 3 && $1 !~ /^(Routing|Internet|Destination)/')
   fi
-  kv rota_padrao "Rota padrão (IPv4)" "$DEF4"
-  kvo rota_padrao6 "Rota padrão (IPv6)" "$DEF6"
-  kv ip_saida "IP de origem da saída" "${EGRESS4:+$EGRESS4 via $EGRESS4_DEV}"
-  kvo ip_saida6 "IP de origem da saída (IPv6)" "$EGRESS6"
-  if [ -n "$_rt" ]; then blk rotas "Tabela de rotas" "$_rt"
-  elif [ -n "$IP_OK" ] || { [ "$OS_FAMILY" = linux ] && [ -r /proc/net/route ]; }; then kv rotas "Tabela de rotas" "nenhuma rota (namespace de rede isolado?)"
+  kv rota_padrao "既定ルート (IPv4)" "$DEF4"
+  kvo rota_padrao6 "既定ルート (IPv6)" "$DEF6"
+  kv ip_saida "送信元 IP" "${EGRESS4:+$EGRESS4 via $EGRESS4_DEV}"
+  kvo ip_saida6 "送信元 IP (IPv6)" "$EGRESS6"
+  if [ -n "$_rt" ]; then blk rotas "ルーティングテーブル" "$_rt"
+  elif [ -n "$IP_OK" ] || { [ "$OS_FAMILY" = linux ] && [ -r /proc/net/route ]; }; then kv rotas "ルーティングテーブル" "ルートなし (隔離されたネットワーク名前空間?)"
   fi
 
   _ns='' _sd='' _opt=''
   if [ "$OS_FAMILY" = darwin ] && have scutil; then
-    # no macOS, /etc/resolv.conf é só informativo: a configuração real é a do scutil
+    # macOS の /etc/resolv.conf は参考情報にすぎない: 実際の設定は scutil のもの
     _scd=$(tmo scutil --dns 2>/dev/null)
     _ns=$(printf '%s\n' "$_scd" | awk '/nameserver\[[0-9]+\]/ { print $3 }' | awk '!v[$0]++' | tr '\n' ' ')
     _sd=$(printf '%s\n' "$_scd" | awk '/search domain\[[0-9]+\]/ { print $4 }' | awk '!v[$0]++' | tr '\n' ' ')
@@ -2148,30 +2150,30 @@ probe_net() {
   _dn=''
   for _x in $_ns; do
     case $_x in
-      127.0.0.53) _dn="$_dn 127.0.0.53 = stub do systemd-resolved;" ;;
-      127.0.0.11) _dn="$_dn 127.0.0.11 = DNS embutido do Docker (rede definida pelo usuário);" ;;
-      169.254.169.253) _dn="$_dn 169.254.169.253 = resolver da VPC da AWS;" ;;
-      168.63.129.16) _dn="$_dn 168.63.129.16 = DNS do Azure;" ;;
-      169.254.169.254) _dn="$_dn 169.254.169.254 = DNS de metadados (GCP/nuvem);" ;;
-      10.96.0.10|10.43.0.10|10.152.183.10) _dn="$_dn $_x = kube-dns/CoreDNS típico;" ;;
-      100.100.100.100) _dn="$_dn 100.100.100.100 = MagicDNS do Tailscale;" ;;
-      10.255.255.254) _dn="$_dn 10.255.255.254 = túnel de DNS do WSL2;" ;;
-      127.*) _dn="$_dn $_x = resolver local (dnsmasq/unbound/stub);" ;;
+      127.0.0.53) _dn="$_dn 127.0.0.53 = systemd-resolved のスタブ;" ;;
+      127.0.0.11) _dn="$_dn 127.0.0.11 = Docker の組み込み DNS (ユーザー定義ネットワーク);" ;;
+      169.254.169.253) _dn="$_dn 169.254.169.253 = AWS VPC のリゾルバー;" ;;
+      168.63.129.16) _dn="$_dn 168.63.129.16 = Azure の DNS;" ;;
+      169.254.169.254) _dn="$_dn 169.254.169.254 = メタデータサーバーの DNS (GCP/クラウド);" ;;
+      10.96.0.10|10.43.0.10|10.152.183.10) _dn="$_dn $_x = 典型的な kube-dns/CoreDNS;" ;;
+      100.100.100.100) _dn="$_dn 100.100.100.100 = Tailscale の MagicDNS;" ;;
+      10.255.255.254) _dn="$_dn 10.255.255.254 = WSL2 の DNS トンネル;" ;;
+      127.*) _dn="$_dn $_x = ローカルリゾルバー (dnsmasq/unbound/stub);" ;;
     esac
   done
   DNS_SUM=${_ns% }
-  kv dns "Servidores DNS" "$DNS_SUM"
-  kvo dns_nota "Leitura dos DNS" "${_dn# }"
-  kvo dns_busca "Domínios de busca" "${_sd% }"
-  kvo dns_opcoes "Opções do resolver" "${_opt% }"
+  kv dns "DNS サーバー" "$DNS_SUM"
+  kvo dns_nota "DNS の解釈" "${_dn# }"
+  kvo dns_busca "検索ドメイン" "${_sd% }"
+  kvo dns_opcoes "リゾルバーのオプション" "${_opt% }"
   case " $_ns " in
     *" 127.0.0.53 "*)
       if have resolvectl; then
-        kvo dns_upstream "Upstream (resolvectl)" "$(tmo resolvectl dns 2>/dev/null | awk -F': ' 'NF > 1 && $2 != "" { printf "%s: %s; ", $1, $2 }')"
+        kvo dns_upstream "上流 DNS (resolvectl)" "$(tmo resolvectl dns 2>/dev/null | awk -F': ' 'NF > 1 && $2 != "" { printf "%s: %s; ", $1, $2 }')"
       fi ;;
   esac
   _hf=$(awk '!/^[[:space:]]*(#|$)/ && $1 !~ /^(127\.|::1$|fe00::|ff0[0-9]::)/' /etc/hosts 2>/dev/null)
-  if [ -n "$_hf" ]; then blk hosts "Entradas próprias em /etc/hosts" "$_hf"; else kv hosts "Entradas próprias em /etc/hosts" "nenhuma"; fi
+  if [ -n "$_hf" ]; then blk hosts "/etc/hosts の独自エントリ" "$_hf"; else kv hosts "/etc/hosts の独自エントリ" "なし"; fi
 
   _ls='' _lsrc=''
   if [ "$OS_FAMILY" != linux ]; then
@@ -2179,10 +2181,10 @@ probe_net() {
       _ls=$(tmo sockstat -46l 2>/dev/null | awk 'NR > 1 && NF >= 6 { printf "%-5s %-30s %s\n", $5, $6, $2 }' | sort -u)
       _lsrc=sockstat
     elif have netstat; then
-      # sintaxe BSD (macOS/OpenBSD/NetBSD); "-tuln" é do net-tools do Linux e aqui não vale
+      # BSD の構文 (macOS/OpenBSD/NetBSD)。"-tuln" は Linux の net-tools のもので、ここでは使えない
       _ls=$( { tmo netstat -an -p tcp; tmo netstat -an -p udp; } 2>/dev/null |
         awk '$1 ~ /^tcp/ && $NF == "LISTEN" { printf "%-5s %s\n", $1, $4 } $1 ~ /^udp/ && $5 == "*.*" { printf "%-5s %s\n", $1, $4 }' | sort -u)
-      _lsrc="netstat BSD"
+      _lsrc="BSD netstat"
     fi
   elif have ss; then
     _ls=$(tmo ss -Htulpn 2>/dev/null)
@@ -2197,68 +2199,68 @@ probe_net() {
     _ls=$(proc_listen | sort -u)
     _lsrc=/proc/net
   fi
-  if [ -n "$_ls" ]; then blk escuta "Portas em escuta${_lsrc:+ ($_lsrc)}" "$_ls"
-  elif [ -n "$_lsrc" ]; then kv escuta "Portas em escuta ($_lsrc)" "nenhuma"
-  else kv escuta "Portas em escuta" ""
+  if [ -n "$_ls" ]; then blk escuta "待ち受けポート${_lsrc:+ ($_lsrc)}" "$_ls"
+  elif [ -n "$_lsrc" ]; then kv escuta "待ち受けポート ($_lsrc)" "なし"
+  else kv escuta "待ち受けポート" ""
   fi
 
   _fw=''
   if [ "$OS_FAMILY" != linux ]; then :
-  elif have ufw; then _u=$(tmo ufw status 2>/dev/null | head -n1); _fw="${_fw}ufw: ${_u:-sem permissão (root)}; "; fi
-  if [ "$OS_FAMILY" = linux ] && have firewall-cmd; then _u=$(tmo firewall-cmd --state 2>/dev/null); _fw="${_fw}firewalld: ${_u:-n/d}; "; fi
+  elif have ufw; then _u=$(tmo ufw status 2>/dev/null | head -n1); _fw="${_fw}ufw: ${_u:-権限なし (要 root)}; "; fi
+  if [ "$OS_FAMILY" = linux ] && have firewall-cmd; then _u=$(tmo firewall-cmd --state 2>/dev/null); _fw="${_fw}firewalld: ${_u:-取得不可}; "; fi
   if [ "$OS_FAMILY" = linux ] && have nft; then
-    if [ "$IS_ROOT" = 1 ]; then _fw="${_fw}nftables: $(tmo nft list tables 2>/dev/null | awk 'NF { n++ } END { print n + 0 }') tabela(s); "
-    else _fw="${_fw}nft presente (regras exigem root); "; fi
+    if [ "$IS_ROOT" = 1 ]; then _fw="${_fw}nftables: テーブル $(tmo nft list tables 2>/dev/null | awk 'NF { n++ } END { print n + 0 }') 個; "
+    else _fw="${_fw}nft あり (ルールの参照には root が必要); "; fi
   fi
   if [ "$OS_FAMILY" = linux ] && have iptables; then _fw="${_fw}$(tmo iptables -V 2>/dev/null); "; fi
   case $OS_FAMILY in
     darwin)
       _alf=/usr/libexec/ApplicationFirewall/socketfilterfw
-      [ -x "$_alf" ] && _fw="${_fw}firewall de aplicativos: $(tmo "$_alf" --getglobalstate 2>/dev/null | head -n1); "
-      _fw="${_fw}pf: regras exigem root; " ;;
+      [ -x "$_alf" ] && _fw="${_fw}アプリケーションファイアウォール: $(tmo "$_alf" --getglobalstate 2>/dev/null | head -n1); "
+      _fw="${_fw}pf: ルールの参照には root が必要; " ;;
     bsd)
       if have kldstat; then
-        tmo kldstat -q -m pf 2>/dev/null && _fw="${_fw}pf carregado; "
-        tmo kldstat -q -m ipfw 2>/dev/null && _fw="${_fw}ipfw carregado; "
+        tmo kldstat -q -m pf 2>/dev/null && _fw="${_fw}pf ロード済み; "
+        tmo kldstat -q -m ipfw 2>/dev/null && _fw="${_fw}ipfw ロード済み; "
       fi
-      [ "$OS_KERNEL" = OpenBSD ] && _fw="${_fw}pf (nativo do OpenBSD; regras exigem root); " ;;
+      [ "$OS_KERNEL" = OpenBSD ] && _fw="${_fw}pf (OpenBSD 標準。ルールの参照には root が必要); " ;;
   esac
-  kvo firewall "Firewall" "${_fw%; }"
+  kvo firewall "ファイアウォール" "${_fw%; }"
   if [ "$OS_FAMILY" != linux ]; then
     case $(sc net.inet.ip.forwarding) in
-      1) kv ip_forward "Encaminhamento IPv4" "ativo" ;;
-      0) kv ip_forward "Encaminhamento IPv4" "inativo" ;;
+      1) kv ip_forward "IPv4 フォワーディング" "有効" ;;
+      0) kv ip_forward "IPv4 フォワーディング" "無効" ;;
     esac
   fi
   _ipf=''
   [ "$OS_FAMILY" = linux ] && _ipf=$(rd /proc/sys/net/ipv4/ip_forward)
   case $_ipf in
-    1) if [ -n "$CT" ]; then kv ip_forward "Encaminhamento IPv4" "ativo neste namespace de rede"
-       else kv ip_forward "Encaminhamento IPv4" "ativo (típico de host Docker/k8s ou roteador)"; fi ;;
-    0) kv ip_forward "Encaminhamento IPv4" "inativo" ;;
+    1) if [ -n "$CT" ]; then kv ip_forward "IPv4 フォワーディング" "このネットワーク名前空間で有効"
+       else kv ip_forward "IPv4 フォワーディング" "有効 (Docker/k8s ホストまたはルーターに典型的)"; fi ;;
+    0) kv ip_forward "IPv4 フォワーディング" "無効" ;;
   esac
   PUB4='' PUB6=''
   if [ "$WANT_NET" = 1 ]; then
     PUB4=$(fetch_ip 4)
     PUB6=$(fetch_ip 6)
-    PUB_SUM=${PUB4:-sem resposta (sem internet, bloqueio ou proxy que exige autenticação)}
+    PUB_SUM=${PUB4:-応答なし (インターネット未接続、遮断、または認証が必要なプロキシ)}
     [ -n "$PUB6" ] && PUB_SUM="$PUB_SUM; IPv6 $PUB6"
-    kv ip_publico "IP público de saída" "$PUB_SUM"
+    kv ip_publico "外部から見た送信元 IP" "$PUB_SUM"
     if [ -n "$PUB4" ] && [ -n "$EGRESS4" ] && [ "$PUB4" != "$EGRESS4" ]; then
-      kv nat "NAT/proxy na saída" "sim: IP local $EGRESS4, visto de fora como $PUB4"
+      kv nat "送信経路上の NAT/プロキシ" "あり: ローカル IP $EGRESS4、外部からは $PUB4 に見える"
     fi
   else
-    PUB_SUM="não consultado (offline por padrão; use --public-ip)"
-    kv ip_publico "IP público de saída" "$PUB_SUM"
+    PUB_SUM="未取得 (既定はオフライン。--public-ip で有効化)"
+    kv ip_publico "外部から見た送信元 IP" "$PUB_SUM"
   fi
   endsec
 }
 
 # =============================================================================
-# 8. Runtimes de container e orquestração
+# 8. コンテナランタイムとオーケストレーション
 # =============================================================================
 probe_containers() {
-  sec containers "Runtimes de container e orquestração"
+  sec containers "コンテナランタイムとオーケストレーション"
   DOCKER_SUM=''
   if have docker; then
     _cv=$(tmo docker version --format '{{.Client.Version}}' 2>/dev/null | head -n1)
@@ -2266,7 +2268,7 @@ probe_containers() {
     kv docker_cli "Docker CLI" "$_cv"
     _ctx=''
     if [ -n "${DOCKER_HOST:-}" ]; then _ctx="DOCKER_HOST=$DOCKER_HOST"; else _ctx=$(tmo docker context show 2>/dev/null); fi
-    kvo docker_ctx "Contexto/endpoint" "$_ctx"
+    kvo docker_ctx "コンテキスト/エンドポイント" "$_ctx"
     _info=$(tmo docker info --format '{{.ServerVersion}}|{{.OperatingSystem}}|{{.OSType}}|{{.Architecture}}|{{.Driver}}|{{.DockerRootDir}}|{{.Containers}}|{{.ContainersRunning}}|{{.Images}}|{{.NCPU}}|{{.MemTotal}}' 2>/dev/null)
     _dsv=''
     if [ -n "$_info" ]; then
@@ -2274,56 +2276,56 @@ probe_containers() {
 $_info
 EOF
     fi
-    # com o daemon fora, "docker info --format" ainda imprime o template, só que vazio
+    # デーモン停止中でも "docker info --format" はテンプレートを (値を空にして) 出力する
     if [ -n "$_dsv" ]; then
-      kv docker_server "Docker Engine (servidor)" "$_dsv"
-      kv docker_os "SO visto pelo daemon" "$_dos ($_dost/$_darch)"
-      kv docker_storage "Storage driver / raiz" "$_ddrv — $_droot"
-      kv docker_objetos "Containers / imagens" "$_dctr rodando de $_dct; $_dimg imagens"
-      kv docker_recursos "Recursos vistos pelo daemon" "$_dncpu CPUs, $(hb "$_dmem")"
+      kv docker_server "Docker Engine (サーバー)" "$_dsv"
+      kv docker_os "デーモンから見た OS" "$_dos ($_dost/$_darch)"
+      kv docker_storage "ストレージドライバー / ルート" "$_ddrv — $_droot"
+      kv docker_objetos "コンテナ / イメージ" "$_dct 個中 $_dctr 個が実行中; イメージ $_dimg 個"
+      kv docker_recursos "デーモンから見たリソース" "$_dncpu CPU、$(hb "$_dmem")"
       if [ "$OS_FAMILY" != linux ]; then
-        kv docker_vm "Onde os containers rodam" "numa VM Linux ($_dos): CPUs e memória acima são os da VM, não os desta máquina"
+        kv docker_vm "コンテナの実行場所" "Linux VM ($_dos) の中: 上記の CPU とメモリは VM のものであり、このマシンのものではない"
       fi
-      # shellcheck disable=SC2016  # template Go, não expansão do shell
+      # shellcheck disable=SC2016  # Go テンプレートであり、シェルの展開ではない
       _ext=$(tmo docker info --format '{{.CgroupDriver}}|{{.CgroupVersion}}|{{range .SecurityOptions}}{{.}} {{end}}|{{range $k, $v := .Runtimes}}{{$k}} {{end}}|{{.DefaultRuntime}}' 2>/dev/null)
       DOCKER_ROOTLESS=''
       if [ -n "$_ext" ]; then
         IFS='|' read -r _dcgd _dcgv _dsec _drts _ddrt <<EOF
 $_ext
 EOF
-        kv docker_cgroup "Cgroup driver / versão" "$_dcgd / v$_dcgv"
-        kv docker_seguranca "Opções de segurança" "$_dsec"
-        kv docker_runtimes "Runtimes" "$_drts(padrão: $_ddrt)"
+        kv docker_cgroup "cgroup ドライバー / バージョン" "$_dcgd / v$_dcgv"
+        kv docker_seguranca "セキュリティオプション" "$_dsec"
+        kv docker_runtimes "ランタイム" "$_drts(既定: $_ddrt)"
         case $_dsec in *rootless*) DOCKER_ROOTLESS=1 ;; esac
-        case $_drts in *nvidia*) kv docker_gpu "Runtime NVIDIA" "registrado no daemon" ;; esac
+        case $_drts in *nvidia*) kv docker_gpu "NVIDIA ランタイム" "デーモンに登録済み" ;; esac
       fi
-      DOCKER_SUM="Engine $_dsv ($_ddrv${DOCKER_ROOTLESS:+, rootless}); $_dctr/$_dct containers rodando; $_dimg imagens"
+      DOCKER_SUM="Engine $_dsv ($_ddrv${DOCKER_ROOTLESS:+, rootless}); 実行中のコンテナ $_dctr/$_dct; イメージ $_dimg 個"
     else
       _err=$(tmo docker info 2>&1 >/dev/null | awk 'NF' | head -n1)
       case $_err in
-        *ermission\ denied*) _why="sem permissão no socket (fora do grupo docker e sem sudo)" ;;
+        *ermission\ denied*) _why="ソケットへの権限なし (docker グループ外で sudo もなし)" ;;
         *"Cannot connect"*|*"failed to connect"*|*"daemon running"*|*"daemon is running"*)
           case $_err in
-            *"no such file"*) _why="daemon parado ou ausente (socket inexistente)" ;;
-            *) _why="daemon parado ou inacessível" ;;
+            *"no such file"*) _why="デーモンが停止中または未インストール (ソケットが存在しない)" ;;
+            *) _why="デーモンが停止中またはアクセス不可" ;;
           esac ;;
-        *Terminated*|*Killed*|'') _why="sem resposta em ${TMO}s (timeout)" ;;
+        *Terminated*|*Killed*|'') _why="${TMO} 秒以内に応答なし (タイムアウト)" ;;
         *) _why=$(printf '%s' "$_err" | cut -c1-120) ;;
       esac
-      kv docker_server "Docker Engine (servidor)" "inacessível: $_why"
-      DOCKER_SUM="CLI ${_cv:-?}; daemon inacessível ($_why)"
+      kv docker_server "Docker Engine (サーバー)" "アクセス不可: $_why"
+      DOCKER_SUM="CLI ${_cv:-?}; デーモンにアクセス不可 ($_why)"
     fi
     _comp=$(tmo docker compose version --short 2>/dev/null)
-    if [ -z "$_comp" ] && have docker-compose; then _comp="$(tmo docker-compose version --short 2>/dev/null) (v1 standalone, descontinuado)"; fi
+    if [ -z "$_comp" ] && have docker-compose; then _comp="$(tmo docker-compose version --short 2>/dev/null) (v1 スタンドアロン版、廃止済み)"; fi
     kvo compose "Docker Compose" "$_comp"
     kvo buildx "Buildx" "$(tmo docker buildx version 2>/dev/null | awk '{ print $2 }')"
   else
     if [ -n "$CT" ]; then
-      kv docker_cli "Docker" "CLI ausente neste container (o runtime está no host)"
-      DOCKER_SUM="CLI ausente aqui; este processo roda DENTRO de um container $CT"
+      kv docker_cli "Docker" "このコンテナには CLI がない (ランタイムはホスト側)"
+      DOCKER_SUM="ここには CLI がない。このプロセスはコンテナ $CT の「内側」で動作中"
     else
-      kv docker_cli "Docker" "não instalado (CLI ausente)"
-      DOCKER_SUM="não instalado"
+      kv docker_cli "Docker" "未インストール (CLI なし)"
+      DOCKER_SUM="未インストール"
     fi
   fi
   if have podman; then
@@ -2331,35 +2333,35 @@ EOF
     [ -n "$_pv" ] || _pv=$(tmo podman --version 2>/dev/null)
     _pi=$(tmo podman info --format 'rootless={{.Host.Security.Rootless}} storage={{.Store.GraphDriverName}} cgroups={{.Host.CgroupsVersion}} runtime={{.Host.OCIRuntime.Name}}' 2>/dev/null)
     kv podman "Podman" "$_pv${_pi:+ — $_pi}"
-    case $DOCKER_SUM in "não instalado") DOCKER_SUM="não instalado (Podman $_pv presente)" ;; esac
+    case $DOCKER_SUM in "未インストール") DOCKER_SUM="未インストール (Podman $_pv あり)" ;; esac
   fi
   _rt=''
   for _t in containerd nerdctl ctr crictl runc crun runsc kata-runtime kubectl kubelet k3s microk8s minikube kind helm lxc incus lxd apptainer singularity nvidia-ctk; do
     have "$_t" && _rt="$_rt $_t"
   done
-  kvo outros "Outras ferramentas de container" "${_rt# }"
+  kvo outros "その他のコンテナ関連ツール" "${_rt# }"
   if [ "$OS_FAMILY" = bsd ] && have jls; then
     _jl=$(tmo jls 2>/dev/null | awk 'NR > 1')
     _jn=$(printf '%s\n' "$_jl" | awk 'NF { n++ } END { print n + 0 }')
-    kv jails "Jails visíveis (jls)" "$_jn"
-    [ "$_jn" -gt 0 ] 2>/dev/null && blk jails_lista "Jails" "$_jl"
+    kv jails "見える jail の数 (jls)" "$_jn"
+    [ "$_jn" -gt 0 ] 2>/dev/null && blk jails_lista "jail 一覧" "$_jl"
   fi
-  have kubectl && kvo kubectl "kubectl (cliente)" "$(tmo kubectl version --client 2>/dev/null | head -n1)"
+  have kubectl && kvo kubectl "kubectl (クライアント)" "$(tmo kubectl version --client 2>/dev/null | head -n1)"
   kvo cgroup_versao "cgroups" "$CG_VER"
-  # Pré-requisitos de containers rootless: decidem se dá para instalar sem root.
+  # rootless コンテナの前提条件: root なしでインストールできるかを左右する。
   if [ "$OS_KERNEL" = Linux ]; then
     _mun=$(rd /proc/sys/user/max_user_namespaces)
     _uuc=$(rd /proc/sys/kernel/unprivileged_userns_clone)
     _aar=$(rd /proc/sys/kernel/apparmor_restrict_unprivileged_userns)
     _sub=$(awk -F: -v u="$U_NAME" -v id="$U_UID" '$1 == u || $1 == id { print $2 "+" $3; exit }' /etc/subuid 2>/dev/null)
-    if have newuidmap; then _nuid=sim; else _nuid=não; fi
-    kv rootless "Pré-requisitos rootless" "max_user_namespaces=${_mun:-?}${_uuc:+, unprivileged_userns_clone=$_uuc}${_aar:+, apparmor_restrict_unprivileged_userns=$_aar}; subuid=${_sub:-nenhum}; newuidmap=$_nuid"
+    if have newuidmap; then _nuid=あり; else _nuid=なし; fi
+    kv rootless "rootless の前提条件" "max_user_namespaces=${_mun:-?}${_uuc:+, unprivileged_userns_clone=$_uuc}${_aar:+, apparmor_restrict_unprivileged_userns=$_aar}; subuid=${_sub:-なし}; newuidmap=$_nuid"
   fi
   endsec
 }
 
 # =============================================================================
-# 9. Software e runtimes de linguagem
+# 9. ソフトウェアと言語ランタイム
 # =============================================================================
 sw_version() {
   case $1 in
@@ -2374,39 +2376,39 @@ sw_version() {
 }
 
 probe_sw() {
-  sec software "Software, linguagens e ferramentas"
+  sec software "ソフトウェア、言語、ツール"
   _sw=''
   for _t in python3 python perl ruby node java go rustc gcc make cmake git curl wget jq ssh openssl nginx httpd apache2; do
     have "$_t" || continue
     _sw="$_sw$(printf '%-9s %s' "$_t" "$(sw_version "$_t" | cut -c1-90)")$NL"
   done
-  blk ferramentas "Disponíveis no PATH" "$_sw"
+  blk ferramentas "PATH 上で利用可能" "$_sw"
   if have busybox; then kv busybox "BusyBox" "$(busybox 2>&1 </dev/null | awk 'NF { print; exit }')"; fi
-  kvo shells "Shells (/etc/shells)" "$(grep -v '^[[:space:]]*#' /etc/shells 2>/dev/null | awk -F/ 'NF { print $NF }' | sort -u | tr '\n' ' ')"
+  kvo shells "シェル (/etc/shells)" "$(grep -v '^[[:space:]]*#' /etc/shells 2>/dev/null | awk -F/ 'NF { print $NF }' | sort -u | tr '\n' ' ')"
   endsec
 }
 
 # =============================================================================
-# 10. Tempo, carga e estado
+# 10. 時刻、負荷、状態
 # =============================================================================
 probe_time() {
-  sec tempo "Tempo, carga e estado"
-  kv data_local "Data/hora local" "$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)"
-  kv data_utc "Data/hora UTC" "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+  sec tempo "時刻、負荷、状態"
+  kv data_local "ローカル日時" "$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)"
+  kv data_utc "UTC 日時" "$(date -u '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
   _tz=${TZ:-}
   [ -z "$_tz" ] && _tz=$(rd /etc/timezone)
   if [ -z "$_tz" ] && [ -L /etc/localtime ] && have readlink; then _tz=$(readlink /etc/localtime | sed 's#.*/zoneinfo/##'); fi
-  kv fuso "Fuso horário" "$_tz"
+  kv fuso "タイムゾーン" "$_tz"
   _ntp=''
   [ "$OS_FAMILY" = linux ] && have timedatectl && _ntp=$(tmo timedatectl show -p NTPSynchronized --value 2>/dev/null)
-  kvo ntp "Relógio sincronizado (NTP)" "$_ntp"
-  [ "$_ntp" = no ] && finding ATENCAO "Relógio não sincronizado por NTP: TLS, Kerberos, logs e builds sofrem com desvio de tempo."
+  kvo ntp "時刻同期 (NTP)" "$_ntp"
+  [ "$_ntp" = no ] && finding ATENCAO "時刻が NTP で同期されていない: 時刻のずれは TLS、Kerberos、ログ、ビルドに悪影響を与える。"
   _up='' _bt=''
   if [ "$OS_FAMILY" = linux ]; then
     _up=$(awk '{ print int($1) }' /proc/uptime 2>/dev/null)
     _bt=$(awk '/^btime/ { print $2 }' /proc/stat 2>/dev/null)
   else
-    # kern.boottime: "{ sec = N, usec = M } data" (FreeBSD/macOS) ou só o número
+    # kern.boottime: "{ sec = N, usec = M } 日付" (FreeBSD/macOS) または数値のみ
     _kb=$(sc kern.boottime)
     _bt=$(printf '%s' "$_kb" | sed -n 's/^[^0-9]*sec = \([0-9][0-9]*\),.*/\1/p')
     isnum "$_bt" || { isnum "$_kb" && _bt=$_kb; }
@@ -2415,47 +2417,47 @@ probe_time() {
   fi
   if isnum "$_up"; then
     _upn=''
-    [ -n "$CT" ] && _upn=" (compartilhado com o host: é o uptime do kernel dele)"
-    kv uptime "Uptime" "$(fmt_dur "$_up")$_upn"
+    [ -n "$CT" ] && _upn=" (ホストと共有: ホストのカーネルの稼働時間)"
+    kv uptime "稼働時間" "$(fmt_dur "$_up")$_upn"
   fi
   if isnum "$_bt"; then
     _bd=$(date -d "@$_bt" '+%Y-%m-%d %H:%M %Z' 2>/dev/null || date -r "$_bt" '+%Y-%m-%d %H:%M %Z' 2>/dev/null)
-    kvo boot_em "Último boot" "$_bd"
+    kvo boot_em "最終起動" "$_bd"
   fi
   _la=''
   [ "$OS_FAMILY" = linux ] && _la=$(awk '{ print $1 " / " $2 " / " $3 }' /proc/loadavg 2>/dev/null)
   [ "$OS_FAMILY" != linux ] && _la=$(sc vm.loadavg | tr -d '{}' | awk 'NF >= 3 { print $1 " / " $2 " / " $3 }')
-  kvo carga "Carga (1/5/15 min)" "${_la:+$_la com ${NCPU:-?} CPU(s)}"
+  kvo carga "負荷 (1/5/15 分)" "${_la:+$_la (CPU ${NCPU:-?} 個)}"
   if [ "$OS_KERNEL" = Linux ]; then
     set -- /proc/[0-9]*
-    kv processos "Processos visíveis" "$#${HIDEPID:+ (hidepid: só os seus)}"
+    kv processos "見えるプロセス数" "$#${HIDEPID:+ (hidepid: 自分のもののみ)}"
   else
-    kvo processos "Processos visíveis" "$(ps -A -o pid= 2>/dev/null | awk 'NF { n++ } END { if (n) print n }')"
+    kvo processos "見えるプロセス数" "$(ps -A -o pid= 2>/dev/null | awk 'NF { n++ } END { if (n) print n }')"
   fi
   endsec
 }
 
 # =============================================================================
-# Veredito e renderização
+# 判定と描画
 # =============================================================================
 build_summary() {
   _saved=$BODY; _sj=$J_SEC1; BODY=''; J_SEC1=1
-  sec resumo "VEREDITO: em que terreno você está"
-  kv quem "Quem você é aqui" "$U_NAME (uid $U_UID) — $PRIV_CLASS"
-  kv onde "Onde você está" "$HOST_N${EGRESS4:+ — IP de saída $EGRESS4${EGRESS4_DEV:+ ($EGRESS4_DEV)}}"
-  [ -n "$SSH_CIP" ] && kv chegada "Como chegou" "SSH de $SSH_CIP para $SSH_SIP:$SSH_SPORT"
-  kv userland "Userland (distro)" "$OS_PRETTY"
-  kv kernel "Kernel" "$K_REL ($K_MACH) — origem: $KV_INFER"
-  kv isolamento "Isolamento" "$ISO_CHAIN"
-  kv so_real "SO real do host" "$HOST_OS [confiança: $HOST_CONF]"
-  kv plataforma "Plataforma" "$PLAT${X86LVL:+, ${X86LVL%% *}}${USERBITS:+, userland $USERBITS bits}${ENDIAN:+, $ENDIAN}"
-  kv cpu "CPU efetiva" "$CPU_EFF_SUM"
-  kv ram "RAM efetiva" "$MEM_EFF_SUM"
+  sec resumo "判定: いまどんな環境にいるのか"
+  kv quem "ここでの自分" "$U_NAME (uid $U_UID) — $PRIV_CLASS"
+  kv onde "現在地" "$HOST_N${EGRESS4:+ — 送信元 IP $EGRESS4${EGRESS4_DEV:+ ($EGRESS4_DEV)}}"
+  [ -n "$SSH_CIP" ] && kv chegada "接続経路" "SSH: $SSH_CIP -> $SSH_SIP:$SSH_SPORT"
+  kv userland "ディストリビューション" "$OS_PRETTY"
+  kv kernel "カーネル" "$K_REL ($K_MACH) — 提供元: $KV_INFER"
+  kv isolamento "隔離" "$ISO_CHAIN"
+  kv so_real "ホストの実 OS" "$HOST_OS [確信度: $HOST_CONF]"
+  kv plataforma "プラットフォーム" "$PLAT${X86LVL:+, ${X86LVL%% *}}${USERBITS:+, ユーザーランド $USERBITS ビット}${ENDIAN:+, $ENDIAN}"
+  kv cpu "実効 CPU" "$CPU_EFF_SUM"
+  kv ram "実効 RAM" "$MEM_EFF_SUM"
   kvo gpu "GPU" "$GPU_SUM"
-  kv disco "Disco /" "$ROOT_USE"
+  kv disco "ディスク /" "$ROOT_USE"
   kv docker "Docker" "$DOCKER_SUM"
   kv dns "DNS" "$DNS_SUM"
-  kv ip_publico "IP público" "$PUB_SUM"
+  kv ip_publico "グローバル IP" "$PUB_SUM"
   endsec
   SUMMARY=$BODY; BODY=$_saved; J_SEC1=$_sj
 }
@@ -2466,32 +2468,32 @@ findings_json() {
 }
 
 render() {
-  if [ "$WANT_NET" = 1 ]; then NET_LABEL="consultada (--public-ip)"; else NET_LABEL="não consultada"; fi
+  if [ "$WANT_NET" = 1 ]; then NET_LABEL="参照済み (--public-ip)"; else NET_LABEL="未参照"; fi
   case $FORMAT in
     text)
-      printf '%s\n' "${C_B}terreno.sh $VERSION${C_0} — reconhecimento somente-leitura"
-      printf '%s\n' "${C_D}host $HOST_N | usuário $U_NAME | $GEN_TS | rede externa: $NET_LABEL${C_0}"
+      printf '%s\n' "${C_B}terreno.sh $VERSION${C_0} — 読み取り専用の環境調査"
+      printf '%s\n' "${C_D}ホスト $HOST_N | ユーザー $U_NAME | $GEN_TS | 外部ネットワーク: $NET_LABEL${C_0}"
       printf '%s' "$SUMMARY"
-      printf '\n%s\n' "${C_B}${C_C}== ACHADOS ==${C_0}"
-      [ -n "$FINDINGS" ] || printf '  %s\n' "nenhum ponto de atenção detectado"
-      findings_by_level ALTO | while IFS= read -r _m; do printf '  %s %s\n' "${C_R}${C_B}[ALTO]${C_0}" "$_m"; done
-      findings_by_level ATENCAO | while IFS= read -r _m; do printf '  %s %s\n' "${C_Y}[ATENÇÃO]${C_0}" "$_m"; done
-      findings_by_level INFO | while IFS= read -r _m; do printf '  %s %s\n' "${C_C}[INFO]${C_0}" "$_m"; done
+      printf '\n%s\n' "${C_B}${C_C}== 所見 ==${C_0}"
+      [ -n "$FINDINGS" ] || printf '  %s\n' "注意点は検出されなかった"
+      findings_by_level ALTO | while IFS= read -r _m; do printf '  %s %s\n' "${C_R}${C_B}[高]${C_0}" "$_m"; done
+      findings_by_level ATENCAO | while IFS= read -r _m; do printf '  %s %s\n' "${C_Y}[注意]${C_0}" "$_m"; done
+      findings_by_level INFO | while IFS= read -r _m; do printf '  %s %s\n' "${C_C}[情報]${C_0}" "$_m"; done
       [ "$SUMMARY_ONLY" = 1 ] || printf '%s' "$BODY"
-      printf '\n%s\n' "${C_D}n/d = não disponível (ferramenta ausente ou sem permissão). Afirmações sobre o host são inferências: confira as evidências.${C_0}"
+      printf '\n%s\n' "${C_D}取得不可 = ツールがないか権限がない。ホストに関する記述は推定であり、根拠を確認すること。${C_0}"
       ;;
     md)
-      printf '# Terreno: %s\n\n' "$HOST_N"
-      # shellcheck disable=SC2016  # crases literais do Markdown
-      printf '> `terreno.sh` %s · %s · usuário `%s` · rede externa: %s\n' "$VERSION" "$GEN_TS" "$U_NAME" "$NET_LABEL"
+      printf '# 環境調査: %s\n\n' "$HOST_N"
+      # shellcheck disable=SC2016  # Markdown のバッククォート (リテラル)
+      printf '> `terreno.sh` %s · %s · ユーザー `%s` · 外部ネットワーク: %s\n' "$VERSION" "$GEN_TS" "$U_NAME" "$NET_LABEL"
       printf '%s' "$SUMMARY"
-      printf '\n## Achados\n\n'
-      [ -n "$FINDINGS" ] || printf '%s\n' "Nenhum ponto de atenção detectado."
-      findings_by_level ALTO | while IFS= read -r _m; do printf '%s\n' "- **ALTO** — $_m"; done
-      findings_by_level ATENCAO | while IFS= read -r _m; do printf '%s\n' "- **ATENÇÃO** — $_m"; done
-      findings_by_level INFO | while IFS= read -r _m; do printf '%s\n' "- **INFO** — $_m"; done
+      printf '\n## 所見\n\n'
+      [ -n "$FINDINGS" ] || printf '%s\n' "注意点は検出されなかった。"
+      findings_by_level ALTO | while IFS= read -r _m; do printf '%s\n' "- **高** — $_m"; done
+      findings_by_level ATENCAO | while IFS= read -r _m; do printf '%s\n' "- **注意** — $_m"; done
+      findings_by_level INFO | while IFS= read -r _m; do printf '%s\n' "- **情報** — $_m"; done
       [ "$SUMMARY_ONLY" = 1 ] || printf '%s' "$BODY"
-      printf '\n---\n\n%s\n' "*n/d = não disponível (ferramenta ausente ou sem permissão). Afirmações sobre o host são inferências: confira as evidências.*"
+      printf '\n---\n\n%s\n' "*取得不可 = ツールがないか権限がない。ホストに関する記述は推定であり、根拠を確認すること。*"
       ;;
     json)
       if [ "$WANT_NET" = 1 ]; then _jn=true; else _jn=false; fi
@@ -2505,28 +2507,28 @@ render() {
 }
 
 main() {
-  step "base";            init_base
-  step "sessão";          probe_session
-  step "sistema";         probe_os
-  step "isolamento";      probe_isolation
-  step "privilégios";     probe_priv
-  step "hardware";        probe_hw
-  step "armazenamento";   probe_storage
-  step "rede";            probe_net
-  step "containers";      probe_containers
-  step "software";        probe_sw
-  step "tempo";           probe_time
+  step "基本情報";            init_base
+  step "セッション";          probe_session
+  step "システム";         probe_os
+  step "隔離";      probe_isolation
+  step "権限";     probe_priv
+  step "ハードウェア";        probe_hw
+  step "ストレージ";   probe_storage
+  step "ネットワーク";            probe_net
+  step "コンテナ";      probe_containers
+  step "ソフトウェア";        probe_sw
+  step "時刻";           probe_time
   case $OS_FAMILY in
-    darwin) finding INFO "Coletor macOS escrito por especificação e testado só com saídas simuladas: confira os campos críticos." ;;
-    bsd) finding INFO "Coletor $OS_KERNEL escrito por especificação e testado só com saídas simuladas: confira os campos críticos." ;;
-    windows-posix) finding ATENCAO "Camada POSIX ($OS_KERNEL) sobre Windows: o que aparece aqui é uma tradução. Para medir o Windows, use terreno.ps1." ;;
-    unix|outro) finding INFO "Não há coletor dedicado para $OS_KERNEL: relatório parcial." ;;
+    darwin) finding INFO "macOS 用コレクターは仕様に基づいて実装し、模擬出力でしか検証していない: 重要な項目は確認すること。" ;;
+    bsd) finding INFO "$OS_KERNEL 用コレクターは仕様に基づいて実装し、模擬出力でしか検証していない: 重要な項目は確認すること。" ;;
+    windows-posix) finding ATENCAO "Windows 上の POSIX レイヤー ($OS_KERNEL): ここに表示される内容は変換を経たもの。Windows 自体の計測には terreno.ps1 を使うこと。" ;;
+    unix|outro) finding INFO "$OS_KERNEL 専用のコレクターはない: レポートは部分的。" ;;
   esac
   build_summary
   step_end
   if [ -n "$OUTFILE" ]; then
-    render >"$OUTFILE" || die "falha ao gravar $OUTFILE"
-    printf 'terreno.sh: relatório (%s) gravado em %s\n' "$FORMAT" "$OUTFILE" >&2
+    render >"$OUTFILE" || die "$OUTFILE への書き込みに失敗"
+    printf 'terreno.sh: レポート (%s) を %s に書き込んだ\n' "$FORMAT" "$OUTFILE" >&2
   else
     render
   fi

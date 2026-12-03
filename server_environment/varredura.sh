@@ -1,28 +1,28 @@
 #!/bin/sh
 # =============================================================================
-# varredura.sh — Raio-X do "terreno": esta máquina está pronta para rodar, com
-# segurança, serviços em contêineres Docker (modelo de IA + backend + frontend)?
+# varredura.sh — 「現場 (terreno)」の X 線検査: このマシンは Docker コンテナで
+# サービス (AI モデル + バックエンド + フロントエンド) を安全に動かせる状態か?
 #
-# Sistemas: Linux e macOS.  No Windows: varredura.cmd (que chama varredura.ps1).
+# 対応 OS: Linux と macOS。Windows では varredura.cmd (varredura.ps1 を呼ぶ) を使う。
 #
-# SOMENTE LEITURA: não instala, não altera configuração, não baixa imagens e não
-# cria contêineres — exceto com --testes, que roda contêineres descartáveis só
-# com imagens que JÁ estão na máquina. Grava apenas um arquivo temporário
-# (apagado ao final) e, se pedido, o relatório de --saida.
-# Não precisa de root. Rode como o usuário que vai operar o Docker: é o acesso
-# DELE que está sendo verificado.
+# 読み取り専用: インストールせず、設定を変更せず、イメージを pull せず、コンテナも
+# 作成しない — ただし --testes 指定時は、すでにマシン上に「ある」イメージだけで
+# 使い捨てコンテナを実行する。書き込むのは一時ファイル 1 つ (終了時に削除) と、
+# 指定された場合の --saida のレポートのみ。
+# root は不要。Docker を操作する予定のユーザーで実行すること: 確認対象は
+# 「その」ユーザーのアクセス権である。
 #
-# Uso:  sh varredura.sh [opções]
-#   --saida ARQUIVO     grava também uma cópia do relatório (sem cores) em ARQUIVO
-#   --testes            testes funcionais com imagens locais: um contêiner
-#                       descartável e, se houver GPU NVIDIA, a GPU dentro dele
-#   --imagem-gpu IMG    imagem local para o teste de GPU (implica --testes)
-#   --rede              testa o acesso ao Docker Hub (faz uma conexão externa)
-#   --sem-cor           saída sem cores
+# 使い方:  sh varredura.sh [オプション]
+#   --saida, --output FILE          レポートのコピー (色なし) を FILE にも書き込む
+#   --testes, --tests               ローカルイメージによる動作テスト: 使い捨てコンテナを
+#                                   1 つ実行し、NVIDIA GPU があればコンテナ内の GPU も確認
+#   --imagem-gpu, --gpu-image IMG   GPU テストに使うローカルイメージ (--testes を含意)
+#   --rede, --network               Docker Hub への到達性をテスト (外部接続を 1 回行う)
+#   --sem-cor, --no-color           色なしで出力
 #
-# Legenda: [OK] atende · [INFO] fato · [ATENÇÃO] depende do seu caso
-#          [FALTA] ausente para o que foi detectado · [RISCO] problema de segurança
-# Termina sempre com código 0: é um diagnóstico, não um teste de aprovação.
+# 凡例: [OK] 充足 · [情報] 事実 · [注意] 用途次第
+#       [不足] 検出内容に対して欠けている · [リスク] セキュリティ上の問題
+# 終了コードは常に 0: 診断であって合否判定ではない。
 # =============================================================================
 set -u
 VERSAO_SCRIPT="1.0"
@@ -31,23 +31,23 @@ SAIDA="" TESTES=0 IMG_GPU="" REDE=0 COR=1
 [ -t 1 ] || COR=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --saida)
-      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "--saida exige um nome de arquivo" >&2; exit 2; fi
+    --saida|--output)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "$1 にはファイル名が必要" >&2; exit 2; fi
       SAIDA=$2; shift 2 ;;
-    --testes) TESTES=1; shift ;;
-    --imagem-gpu)
-      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "--imagem-gpu exige o nome de uma imagem" >&2; exit 2; fi
+    --testes|--tests) TESTES=1; shift ;;
+    --imagem-gpu|--gpu-image)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "$1 にはイメージ名が必要" >&2; exit 2; fi
       IMG_GPU=$2; TESTES=1; shift 2 ;;
-    --rede) REDE=1; shift ;;
-    --sem-cor) COR=0; shift ;;
+    --rede|--network) REDE=1; shift ;;
+    --sem-cor|--no-color) COR=0; shift ;;
     -h|--help) awk 'NR > 2 && /^# =+$/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
-    *) echo "Opção desconhecida: $1 (use --help)" >&2; exit 2 ;;
+    *) echo "不明なオプション: $1 (--help を参照)" >&2; exit 2 ;;
   esac
 done
 if [ -n "$SAIDA" ]; then
   COR=0
-  # subshell: falha de redirecionamento num builtin especial (":") encerraria o script inteiro (POSIX)
-  if ! ( : > "$SAIDA" ) 2>/dev/null; then echo "Não consigo gravar em $SAIDA (a pasta existe? há permissão?)" >&2; exit 2; fi
+  # サブシェルで実行: 特殊組み込みコマンド (":") のリダイレクト失敗はスクリプト全体を終了させる (POSIX)
+  if ! ( : > "$SAIDA" ) 2>/dev/null; then echo "$SAIDA に書き込めない (ディレクトリは存在するか? 権限はあるか?)" >&2; exit 2; fi
 fi
 
 if [ "$COR" = 1 ]; then
@@ -62,68 +62,77 @@ RES=$(mktemp "${TMPDIR:-/tmp}/varredura.XXXXXX") || exit 2
 trap 'rm -f "$RES"' EXIT
 trap 'exit 2' INT TERM
 
-# ----------------------------------------------------------------------------- utilidades
-# (variáveis internas dos utilitários começam com "_" para não sobrescrever as de quem chama)
+# ----------------------------------------------------------------------------- ユーティリティ
+# (ユーティリティ内部の変数は "_" で始め、呼び出し側の変数を上書きしないようにする)
 tem() { command -v "$1" >/dev/null 2>&1; }
 sec() { printf '\n%s▶ %s%s\n' "$C_B" "$1" "$C_0"; }
-kv() {  # alinha pela quantidade de caracteres (o printf conta bytes; letras acentuadas têm 2)
-  _kc=$(printf '%s' "$1" | LC_ALL=C tr -cd '\200-\277' | wc -c)
+kv() {  # 表示幅で桁揃えする。printf はバイト数で数えるので (バイト数 - 表示幅) を補正:
+  # 継続バイト (\200-\277) を足し、3/4 バイト文字の先頭バイト (\340-\367 = 全角 2 桁) を引く
+  _kc=$(( $(printf '%s' "$1" | LC_ALL=C tr -cd '\200-\277' | wc -c) - $(printf '%s' "$1" | LC_ALL=C tr -cd '\340-\367' | wc -c) ))
   _kf="  %-$((30 + _kc))s %s\n"
-  # shellcheck disable=SC2059  # formato montado acima, só com a largura numérica
+  # shellcheck disable=SC2059  # 書式は上で組み立てたもの (数値の幅のみ)
   printf "$_kf" "$1" "$2"
 }
 curto() { if [ "${#1}" -gt 160 ]; then printf '%s…' "$(printf '%s' "$1" | cut -c1-160)"; else printf '%s' "$1"; fi; }
-# achado NÍVEL ÁREA "mensagem" ["o que fazer"] — imprime e guarda para o resumo final
+# achado レベル 領域 "メッセージ" ["対処"] — 表示し、最後のまとめ用に記録する
 achado() {
   _am=$(printf '%s' "$3" | tr '\t\n' '  '); _aa=$(printf '%s' "${4:-}" | tr '\t\n' '  ')
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$_am" "$_aa" >> "$RES"
   case $1 in
-    OK) _at="${C_OK}[OK]${C_0}" ;; INFO) _at="[INFO]" ;; ATENCAO) _at="${C_AT}[ATENÇÃO]${C_0}" ;;
-    FALTA) _at="${C_FA}[FALTA]${C_0}" ;; RISCO) _at="${C_RI}[RISCO]${C_0}" ;; *) _at="[$1]" ;;
+    OK) _at="${C_OK}[OK]${C_0}" ;; INFO) _at="[情報]" ;; ATENCAO) _at="${C_AT}[注意]${C_0}" ;;
+    FALTA) _at="${C_FA}[不足]${C_0}" ;; RISCO) _at="${C_RI}[リスク]${C_0}" ;; *) _at="[$1]" ;;
   esac
   printf '  %s %s\n' "$_at" "$_am"
   if [ -n "$_aa" ]; then printf '      %s→ %s%s\n' "$C_DIM" "$_aa" "$C_0"; fi
   return 0
 }
 primeira() { printf '%s\n' "$1" | grep -v '^[[:space:]]*$' | sed -n '1p' | cut -c1-200; }
-gib()   { awk -v k="${1:-0}" 'BEGIN { printf "%.1f GiB", k / 1048576 }'; }      # entrada em KiB
-gib_b() { awk -v b="${1:-0}" 'BEGIN { printf "%.1f GiB", b / 1073741824 }'; }   # entrada em bytes
-mascarar() { printf '%s' "$1" | sed 's#//[^/@]*@#//***@#g'; }                     # oculta usuário:senha em URLs
+gib()   { awk -v k="${1:-0}" 'BEGIN { printf "%.1f GiB", k / 1048576 }'; }      # 入力は KiB
+gib_b() { awk -v b="${1:-0}" 'BEGIN { printf "%.1f GiB", b / 1073741824 }'; }   # 入力はバイト
+mascarar() { printf '%s' "$1" | sed 's#//[^/@]*@#//***@#g'; }                     # URL 内の ユーザー:パスワード を隠す
 contar() { grep -c . 2>/dev/null | tr -d ' '; }
+# 領域コード (内部識別子。$RES に記録される) -> 表示名
+area_ja() {
+  case $1 in
+    geral) echo 全般 ;; so) echo OS ;; cpu) echo CPU ;; disco) echo ディスク ;; docker) echo Docker ;;
+    conteiner) echo コンテナ ;; seg) echo セキュリティ ;; gpu) echo GPU ;; rede) echo ネットワーク ;; teste) echo テスト ;;
+    *) echo "$1" ;;
+  esac
+}
 norm_arch() {
   case "$1" in x86_64|amd64) echo amd64 ;; aarch64|arm64) echo arm64 ;; armv7l|armhf) echo arm/v7 ;; *) echo "$1" ;; esac
 }
-ver_ge() {  # ver_ge A B → sucesso se A >= B (compara componente a componente)
+ver_ge() {  # ver_ge A B → A >= B なら成功 (要素ごとに比較)
   awk -v a="$1" -v b="$2" 'BEGIN { na = split(a, x, "."); nb = split(b, y, "."); n = (na > nb ? na : nb)
     for (i = 1; i <= n; i++) { xi = (i <= na ? x[i] + 0 : 0); yi = (i <= nb ? y[i] + 0 : 0)
       if (xi > yi) exit 0; if (xi < yi) exit 1 } exit 0 }'
 }
 DISCOS_VISTOS=" "
-# disco CAMINHO RÓTULO — espaço livre no sistema de arquivos que contém CAMINHO
+# disco パス ラベル — パスを含むファイルシステムの空き容量
 disco() {
   [ -e "$1" ] || return 0
   _dl=$(df -Pk "$1" 2>/dev/null | awk 'NR == 2')
   [ -n "$_dl" ] || return 0
   _dm=$(printf '%s\n' "$_dl" | awk '{ m = $6; for (i = 7; i <= NF; i++) m = m " " $i; print m }')
-  _dkey=$(printf '%s\n' "$_dl" | awk '{ print $1 "|" $2 }')     # dispositivo + tamanho: pega bind mounts do mesmo disco
-  case $DISCOS_VISTOS in *" $_dkey "*) kv "$2" "mesmo sistema de arquivos já listado acima — $1"; return 0 ;; esac
+  _dkey=$(printf '%s\n' "$_dl" | awk '{ print $1 "|" $2 }')     # デバイス + サイズ: 同じディスクのバインドマウントを見分ける
+  case $DISCOS_VISTOS in *" $_dkey "*) kv "$2" "上に表示済みのファイルシステムと同一 — $1"; return 0 ;; esac
   DISCOS_VISTOS="$DISCOS_VISTOS$_dkey "
   _dt=""
   if [ "$SO" = Linux ] && tem findmnt; then _dt=$(findmnt -no FSTYPE -T "$1" 2>/dev/null | head -n 1); fi
-  kv "$2" "$(printf '%s\n' "$_dl" | awk '{ printf "%.1f GiB livres de %.1f GiB (%s usado)", $4 / 1048576, $2 / 1048576, $5 }')${_dt:+ · $_dt} — $1"
+  kv "$2" "$(printf '%s\n' "$_dl" | awk '{ printf "空き %.1f GiB / 合計 %.1f GiB (使用率 %s)", $4 / 1048576, $2 / 1048576, $5 }')${_dt:+ · $_dt} — $1"
   _dk=$(printf '%s\n' "$_dl" | awk '{ print $4 }')
   if [ "${_dk:-0}" -lt 20971520 ]; then
-    achado ATENCAO disco "menos de 20 GiB livres em $_dm ($2)" "imagens com modelos de IA costumam ocupar vários GB cada; confira antes de instalar"
+    achado ATENCAO disco "$_dm ($2) の空きが 20 GiB 未満" "AI モデルを含むイメージは 1 つで数 GB になることが多い。インストール前に確認すること"
   fi
 }
-porta_sensivel() {  # serviços que não deveriam ficar expostos à rede sem necessidade
+porta_sensivel() {  # 不必要にネットワークへ公開すべきでないサービス
   case $1 in
     5432) echo PostgreSQL ;; 3306) echo MySQL/MariaDB ;; 6379) echo Redis ;; 27017) echo MongoDB ;;
-    9200) echo Elasticsearch/OpenSearch ;; 11434) echo "Ollama (API sem autenticação)" ;; 6333|6334) echo Qdrant ;;
-    19530) echo Milvus ;; 2375) echo "API do Docker" ;; 8888) echo Jupyter ;; *) return 1 ;;
+    9200) echo Elasticsearch/OpenSearch ;; 11434) echo "Ollama (認証なしの API)" ;; 6333|6334) echo Qdrant ;;
+    19530) echo Milvus ;; 2375) echo "Docker API" ;; 8888) echo Jupyter ;; *) return 1 ;;
   esac
 }
-# Portas TCP em escuta: uma linha "ENDEREÇO PORTA" por socket
+# 待ち受け中の TCP ポート: ソケットごとに "アドレス ポート" を 1 行
 portas_escutando() {
   if [ "$SO" = Darwin ]; then
     netstat -an -p tcp 2>/dev/null | awk '$6 == "LISTEN" { a = $4; n = split(a, p, "."); pt = p[n]; print substr(a, 1, length(a) - length(pt) - 1), pt }'
@@ -145,7 +154,7 @@ portas_escutando() {
   printf '%s\n' "$_pr"
 }
 
-# Rotas IPv4 do host fora das pontes do Docker: "DESTINO/PREFIXO INTERFACE" (ip, ou /proc/net/route)
+# Docker のブリッジ以外のホスト IPv4 ルート: "宛先/プレフィックス インターフェース" (ip または /proc/net/route)
 rotas_ipv4() {
   if tem ip; then
     ip -4 route show 2>/dev/null | awk '$1 != "default" { dev = ""; for (i = 1; i < NF; i++) if ($i == "dev") dev = $(i + 1)
@@ -170,125 +179,125 @@ HUMANOS=0 MEMBROS_DOCKER=""
 
 # ----------------------------------------------------------------------------- 0
 cabecalho() {
-  printf '%sVarredura do ambiente para contêineres — v%s%s\n' "$C_B" "$VERSAO_SCRIPT" "$C_0"
-  kv "Data" "$(date '+%Y-%m-%d %H:%M:%S %Z')"
-  kv "Máquina (hostname)" "$(uname -n)"
-  kv "Usuário" "$USUARIO (uid $UID_ATUAL)"
+  printf '%sコンテナ実行環境のスキャン — v%s%s\n' "$C_B" "$VERSAO_SCRIPT" "$C_0"
+  kv "日時" "$(date '+%Y-%m-%d %H:%M:%S %Z')"
+  kv "マシン (ホスト名)" "$(uname -n)"
+  kv "ユーザー" "$USUARIO (uid $UID_ATUAL)"
   if [ "$UID_ATUAL" -eq 0 ]; then
-    achado INFO geral "executando como root: o acesso ao Docker verificado é o do root, não o do usuário que vai operar"
+    achado INFO geral "root で実行中: 確認される Docker へのアクセス権は root のものであり、実際に操作するユーザーのものではない"
   fi
   if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then
-    achado ATENCAO geral "a varredura está rodando DENTRO de um contêiner: os dados descrevem o contêiner, não a máquina" "rode diretamente na máquina (host)"
+    achado ATENCAO geral "このスキャンはコンテナの「内側」で実行されている: データはマシンではなくコンテナを表す" "マシン (ホスト) 上で直接実行すること"
   fi
 }
 
 # ----------------------------------------------------------------------------- 1
 so_sec() {
-  sec "Sistema operacional"
+  sec "オペレーティングシステム"
   case $SO in
     Linux)
       os_pretty=""
       [ -r /etc/os-release ] && os_pretty=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')
-      kv "Distribuição" "${os_pretty:-desconhecida}"
-      kv "Kernel" "$(uname -r)"
-      kv "Arquitetura" "$ARCH → imagens linux/$(norm_arch "$ARCH")"
+      kv "ディストリビューション" "${os_pretty:-不明}"
+      kv "カーネル" "$(uname -r)"
+      kv "アーキテクチャ" "$ARCH → イメージは linux/$(norm_arch "$ARCH")"
       if [ -d /run/systemd/system ]; then INIT=systemd; else INIT=$(cat /proc/1/comm 2>/dev/null); fi
-      kv "Sistema de init" "${INIT:-?}"
+      kv "init システム" "${INIT:-?}"
       if tem systemd-detect-virt; then
         virt=$(systemd-detect-virt 2>/dev/null)
-        [ "$virt" = none ] && virt="física (nenhuma virtualização detectada)"
+        [ "$virt" = none ] && virt="物理マシン (仮想化は未検出)"
         cont=$(systemd-detect-virt --container 2>/dev/null)
         if [ -n "$cont" ] && [ "$cont" != none ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ]; then
-          achado ATENCAO so "o systemd detecta um ambiente de contêiner ($cont): os dados podem descrever o contêiner, não a máquina" "rode diretamente na máquina (host)"
+          achado ATENCAO so "systemd がコンテナ環境 ($cont) を検出: データはマシンではなくコンテナを表している可能性がある" "マシン (ホスト) 上で直接実行すること"
         fi
-      elif grep -qw hypervisor /proc/cpuinfo 2>/dev/null; then virt="vm (hipervisor detectado)"
-      else virt="provavelmente física"; fi
-      kv "Tipo de máquina" "${virt:-?}"
+      elif grep -qw hypervisor /proc/cpuinfo 2>/dev/null; then virt="VM (ハイパーバイザーを検出)"
+      else virt="おそらく物理マシン"; fi
+      kv "マシンの種類" "${virt:-?}"
       if grep -qi microsoft /proc/version 2>/dev/null; then
         EH_WSL=1
-        achado INFO so "Linux rodando no WSL (Windows): GPU, memória e disco vêm do Windows — rode também o varredura.cmd no Windows"
+        achado INFO so "WSL (Windows) 上の Linux: GPU、メモリ、ディスクは Windows 側のもの — Windows 側でも varredura.cmd を実行すること"
       fi
       pm=""; for p in apt-get dnf yum zypper pacman apk; do if tem "$p"; then pm=$p; break; fi; done
-      kv "Gerenciador de pacotes" "${pm:-?}"
+      kv "パッケージマネージャー" "${pm:-?}"
       ;;
     Darwin)
-      kv "Sistema" "$(sw_vers -productName 2>/dev/null) $(sw_vers -productVersion 2>/dev/null) (build $(sw_vers -buildVersion 2>/dev/null))"
-      kv "Kernel" "$(uname -r)"
-      kv "Arquitetura" "$ARCH → imagens linux/$(norm_arch "$ARCH")"
-      [ "$ROSETTA" = 1 ] && achado INFO so "este terminal roda sob Rosetta (x86_64 emulado); a máquina é Apple Silicon"
+      kv "システム" "$(sw_vers -productName 2>/dev/null) $(sw_vers -productVersion 2>/dev/null) (ビルド $(sw_vers -buildVersion 2>/dev/null))"
+      kv "カーネル" "$(uname -r)"
+      kv "アーキテクチャ" "$ARCH → イメージは linux/$(norm_arch "$ARCH")"
+      [ "$ROSETTA" = 1 ] && achado INFO so "この端末は Rosetta 下で動作中 (x86_64 をエミュレート)。マシンは Apple Silicon"
       if [ "$ARCH" = arm64 ]; then
         if [ -e /Library/Apple/usr/share/rosetta/rosetta ] || /usr/bin/pgrep -q oahd 2>/dev/null; then
-          achado INFO so "Rosetta 2 instalado: o Docker Desktop consegue emular imagens amd64 (mais lento; algumas falham)"
+          achado INFO so "Rosetta 2 インストール済み: Docker Desktop は amd64 イメージをエミュレートできる (低速で、一部は失敗する)"
         else
-          achado ATENCAO so "Rosetta 2 não instalado: imagens só amd64 rodarão em emulação lenta (QEMU) ou falharão" "softwareupdate --install-rosetta --agree-to-license"
+          achado ATENCAO so "Rosetta 2 未インストール: amd64 専用イメージは低速なエミュレーション (QEMU) で動くか、失敗する" "softwareupdate --install-rosetta --agree-to-license"
         fi
       fi
       ;;
     *)
-      achado ATENCAO so "sistema '$SO' não reconhecido por este script" "no Windows use o varredura.cmd"
+      achado ATENCAO so "このスクリプトが認識しないシステム '$SO'" "Windows では varredura.cmd を使うこと"
       ;;
   esac
 }
 
 # ----------------------------------------------------------------------------- 2
 hw_sec() {
-  sec "CPU, memória e disco"
+  sec "CPU、メモリ、ディスク"
   if [ "$SO" = Linux ]; then
     modelo=$(awk -F: '/^model name/ { sub(/^[ \t]+/, "", $2); print $2; exit }' /proc/cpuinfo 2>/dev/null)
     if [ -z "$modelo" ] && tem lscpu; then modelo=$(lscpu 2>/dev/null | sed -n 's/^Model name:[[:space:]]*//p' | head -n 1); fi
     kv "CPU" "${modelo:-?}"
-    kv "Threads (lógicos)" "$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
+    kv "スレッド数 (論理)" "$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
     FLAGS=" $(awk -F: '/^(flags|Features)[ \t]*:/ { print $2; exit }' /proc/cpuinfo 2>/dev/null) "
     tf() { case "$FLAGS" in *" $1 "*) return 0 ;; esac; return 1; }
     case $ARCH in
       x86_64|amd64)
         lst=""; for f in sse4_2 avx avx2 fma f16c avx512f avx512bw avx512vl avx512_vnni avx512_bf16 amx_tile; do tf "$f" && lst="$lst $f"; done
-        kv "Instruções úteis para IA" "${lst:- nenhuma das verificadas}"
+        kv "AI に有用な命令セット" "${lst:- 確認対象はいずれもなし}"
         nivel=1
         tf cx16 && tf lahf_lm && tf popcnt && tf sse4_1 && tf sse4_2 && tf ssse3 && nivel=2
         [ $nivel = 2 ] && tf avx && tf avx2 && tf bmi1 && tf bmi2 && tf f16c && tf fma && tf abm && tf movbe && tf xsave && nivel=3
         [ $nivel = 3 ] && tf avx512f && tf avx512bw && tf avx512cd && tf avx512dq && tf avx512vl && nivel=4
-        kv "Nível de microarquitetura" "x86-64-v$nivel"
+        kv "マイクロアーキテクチャレベル" "x86-64-v$nivel"
         if ! tf avx2; then
-          achado ATENCAO cpu "CPU sem AVX2" "binários de IA compilados com AVX2 abortam com 'Illegal instruction'; confira as exigências das imagens que você usa"
+          achado ATENCAO cpu "CPU が AVX2 非対応" "AVX2 前提でビルドされた AI 関連バイナリは 'Illegal instruction' で異常終了する。使用するイメージの要件を確認すること"
         fi
-        if tf vmx || tf svm; then kv "Virtualização de hardware" "exposta (VT-x/AMD-V)"; else kv "Virtualização de hardware" "não exposta a este sistema"; fi
+        if tf vmx || tf svm; then kv "ハードウェア仮想化支援" "公開されている (VT-x/AMD-V)"; else kv "ハードウェア仮想化支援" "このシステムには公開されていない"; fi
         ;;
       aarch64|arm64)
         lst=""; for f in asimd sve sve2 i8mm bf16; do tf "$f" && lst="$lst $f"; done
-        kv "Instruções úteis para IA" "${lst:- nenhuma das verificadas}"
+        kv "AI に有用な命令セット" "${lst:- 確認対象はいずれもなし}"
         ;;
     esac
-    [ -e /dev/kvm ] && kv "/dev/kvm" "presente (KVM disponível)"
+    [ -e /dev/kvm ] && kv "/dev/kvm" "あり (KVM 利用可能)"
     mt=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo); ma=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
     st=$(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo); sf=$(awk '/^SwapFree:/ { print $2 }' /proc/meminfo)
-    kv "RAM" "$(gib "$mt") total · $(gib "$ma") disponível agora"
-    kv "Swap" "$(gib "$st") total · $(gib "$sf") livre"
+    kv "RAM" "合計 $(gib "$mt") · 現在利用可能 $(gib "$ma")"
+    kv "スワップ" "合計 $(gib "$st") · 空き $(gib "$sf")"
     shm=$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $2 }')
-    [ -n "$shm" ] && kv "/dev/shm do host" "$(gib "$shm")"
-    # shellcheck disable=SC3045  # ulimit -n existe em dash, bash, busybox e zsh
-    kv "Arquivos abertos (ulimit -n)" "$(ulimit -n 2>/dev/null || echo '?')"
+    [ -n "$shm" ] && kv "ホストの /dev/shm" "$(gib "$shm")"
+    # shellcheck disable=SC3045  # ulimit -n は dash、bash、busybox、zsh にある
+    kv "nofile 上限 (ulimit -n)" "$(ulimit -n 2>/dev/null || echo '?')"
   elif [ "$SO" = Darwin ]; then
     kv "CPU" "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)"
-    kv "Núcleos" "$(sysctl -n hw.physicalcpu 2>/dev/null) físicos · $(sysctl -n hw.ncpu 2>/dev/null) lógicos"
+    kv "コア数" "物理 $(sysctl -n hw.physicalcpu 2>/dev/null) · 論理 $(sysctl -n hw.ncpu 2>/dev/null)"
     kv "RAM" "$(gib_b "$(sysctl -n hw.memsize 2>/dev/null)")"
-    kv "Swap" "$(sysctl -n vm.swapusage 2>/dev/null)"
+    kv "スワップ" "$(sysctl -n vm.swapusage 2>/dev/null)"
     if [ "$ARCH" = x86_64 ]; then
       feats=$(sysctl -n machdep.cpu.features machdep.cpu.leaf7_features 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr '\n' ' ')
-      case " $feats " in *" avx2 "*) kv "AVX2" "sim" ;; *) achado ATENCAO cpu "CPU sem AVX2" "binários de IA compilados com AVX2 não executam nesta CPU" ;; esac
+      case " $feats " in *" avx2 "*) kv "AVX2" "あり" ;; *) achado ATENCAO cpu "CPU が AVX2 非対応" "AVX2 前提でビルドされた AI 関連バイナリはこの CPU では実行できない" ;; esac
     fi
-    [ "$(sysctl -n kern.hv_support 2>/dev/null)" = 1 ] && kv "Virtualização (Hypervisor.framework)" "suportada"
+    [ "$(sysctl -n kern.hv_support 2>/dev/null)" = 1 ] && kv "仮想化 (Hypervisor.framework)" "対応"
   fi
-  disco / "Disco (raiz)"
-  if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then disco "$HOME" "Disco (home)"; fi
+  disco / "ディスク (ルート)"
+  if [ -n "${HOME:-}" ] && [ "$HOME" != / ]; then disco "$HOME" "ディスク (ホーム)"; fi
 }
 
 # ----------------------------------------------------------------------------- 3
 dica_instalar() {
   if [ "$SO" = Darwin ]; then
-    printf '%s' "Docker Desktop: https://docs.docker.com/desktop/setup/install/mac-install/ (uso comercial em empresas grandes exige assinatura)"
+    printf '%s' "Docker Desktop: https://docs.docker.com/desktop/setup/install/mac-install/ (大企業での商用利用には有償サブスクリプションが必要)"
   else
-    printf '%s' "Docker Engine: https://docs.docker.com/engine/install/ (gratuito; prefira o repositório oficial)"
+    printf '%s' "Docker Engine: https://docs.docker.com/engine/install/ (無償。公式リポジトリからの導入を推奨)"
   fi
 }
 
@@ -296,59 +305,59 @@ diagnostico_daemon() {
   _sock=${DOCKER_HOST:-unix:///var/run/docker.sock}; _ctx=$(docker context show 2>/dev/null)
   case $1 in
     *"permission denied"*)
-      achado FALTA docker "o usuário $USUARIO não tem permissão no socket do Docker ($_sock)" \
-        "para inspecionar agora: rode com sudo. Para uso contínuo: grupo docker (equivale a root) ou modo rootless" ;;
+      achado FALTA docker "ユーザー $USUARIO には Docker のソケット ($_sock) への権限がない" \
+        "今すぐ調べるなら sudo で実行。継続利用なら docker グループ (root と同等) か rootless モード" ;;
     *connect*|*"daemon running"*|*"no such file"*|*refused*)
       _sp=${_sock#unix://}
       if [ -n "${DOCKER_HOST:-}" ] && [ "$_sp" != "$_sock" ] && [ ! -S "$_sp" ]; then
-        achado FALTA docker "DOCKER_HOST aponta para $_sp, que não existe" "corrija ou remova: unset DOCKER_HOST"
+        achado FALTA docker "DOCKER_HOST が存在しない $_sp を指している" "修正するか削除する: unset DOCKER_HOST"
       elif [ -n "$_ctx" ] && [ "$_ctx" != default ] && [ "$_ctx" != desktop-linux ] && [ -z "${DOCKER_HOST:-}" ]; then
-        achado FALTA docker "o contexto Docker ativo é '$_ctx' e o daemon dele não responde" "docker context use default"
+        achado FALTA docker "有効な Docker コンテキストは '$_ctx' だが、そのデーモンが応答しない" "docker context use default"
       elif [ "$SO" = Darwin ]; then
-        achado FALTA docker "o Docker Desktop (ou outro engine) não está em execução" "abra o Docker Desktop e rode a varredura de novo"
+        achado FALTA docker "Docker Desktop (または他のエンジン) が起動していない" "Docker Desktop を起動してから再度スキャンする"
       else
-        achado FALTA docker "o serviço do Docker não está em execução" "sudo systemctl start docker   (no boot: sudo systemctl enable docker)"
+        achado FALTA docker "Docker サービスが起動していない" "sudo systemctl start docker   (自動起動: sudo systemctl enable docker)"
       fi ;;
     *)
-      achado FALTA docker "erro ao contatar o daemon: $(primeira "$1")" "teste manualmente: docker info" ;;
+      achado FALTA docker "デーモンとの通信でエラー: $(primeira "$1")" "手動で確認: docker info" ;;
   esac
 }
 
 ler_daemon_json() {
-  _rl="${XDG_CONFIG_HOME:-$HOME/.config}/docker/daemon.json"   # rootless lê daqui; rootful, de /etc
+  _rl="${XDG_CONFIG_HOME:-$HOME/.config}/docker/daemon.json"   # rootless はここを、rootful は /etc を読む
   for _f in "$_rl" /etc/docker/daemon.json "$HOME/.docker/daemon.json"; do
     if [ "$ROOTLESS" = 1 ]; then [ "$_f" = "$_rl" ] || continue; elif [ "$_f" = "$_rl" ]; then continue; fi
     [ -r "$_f" ] || continue
     DAEMON_JSON=$_f
     kv "daemon.json" "$_f"
-    kv "  chaves configuradas" "$(grep -o '"[A-Za-z0-9_-]*"[[:space:]]*:' "$_f" 2>/dev/null | tr -d '": ' | sort -u | tr '\n' ' ')"
+    kv "  設定済みのキー" "$(grep -o '"[A-Za-z0-9_-]*"[[:space:]]*:' "$_f" 2>/dev/null | tr -d '": ' | sort -u | tr '\n' ' ')"
     return 0
   done
-  kv "daemon.json" "nenhum encontrado/legível (configuração padrão)"
+  kv "daemon.json" "見つからないか読めない (既定の設定)"
 }
 
 docker_sec() {
-  sec "Docker e outros runtimes de contêiner"
+  sec "Docker とその他のコンテナランタイム"
   if ! tem docker; then
-    achado FALTA docker "Docker CLI não encontrado" "$(dica_instalar)"
+    achado FALTA docker "Docker CLI が見つからない" "$(dica_instalar)"
   else
     p=$(command -v docker)
     kv "Docker CLI" "$p — $(docker --version 2>/dev/null)"
-    case $p in /snap/*) achado ATENCAO docker "Docker instalado via snap (empacotado pela Canonical, não pela Docker): o confinamento pode impedir bind mounts fora do home" "prefira o Docker Engine do repositório oficial (docs.docker.com/engine/install)" ;; esac
+    case $p in /snap/*) achado ATENCAO docker "Docker が snap でインストールされている (Docker 社ではなく Canonical がパッケージング): confinement によりホーム外のバインドマウントが妨げられることがある" "公式リポジトリの Docker Engine を推奨 (docs.docker.com/engine/install)" ;; esac
     [ -n "${DOCKER_HOST:-}" ] && kv "DOCKER_HOST" "$(mascarar "$DOCKER_HOST")"
-    ctx=$(docker context show 2>/dev/null) && kv "Contexto ativo" "$ctx"
+    ctx=$(docker context show 2>/dev/null) && kv "有効なコンテキスト" "$ctx"
     out=$(docker version --format '{{.Server.Version}}' 2>&1); rc=$?
     if [ "$rc" -eq 0 ] && [ -n "$out" ]; then ENGINE=1; else diagnostico_daemon "$out"; fi
   fi
   if [ "$SO" = Darwin ] && [ -d /Applications/Docker.app ]; then
     ddv=$(defaults read /Applications/Docker.app/Contents/Info.plist CFBundleShortVersionString 2>/dev/null)
-    kv "Docker Desktop (app)" "instalado${ddv:+ — versão $ddv}"
+    kv "Docker Desktop (アプリ)" "インストール済み${ddv:+ — バージョン $ddv}"
     raw="$HOME/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
-    if [ -f "$raw" ]; then kv "Disco virtual do Docker Desktop" "$(gib "$(du -sk "$raw" 2>/dev/null | awk '{ print $1 }')") em uso — $raw"; fi
+    if [ -f "$raw" ]; then kv "Docker Desktop の仮想ディスク" "使用中 $(gib "$(du -sk "$raw" 2>/dev/null | awk '{ print $1 }')") — $raw"; fi
   fi
 
   if [ "$ENGINE" = 1 ]; then
-    # shellcheck disable=SC2016  # template Go: os $ são do Docker, não do shell
+    # shellcheck disable=SC2016  # Go テンプレート: $ は Docker 側のもので、シェルのものではない
     fmt='ServerVersion={{.ServerVersion}}
 OperatingSystem={{.OperatingSystem}}
 KernelVersion={{.KernelVersion}}
@@ -385,98 +394,98 @@ DockerRootDir={{.DockerRootDir}}' 2>/dev/null)
     E_SEC=$(g SecurityOptions); E_KERNEL=$(g KernelVersion)
     case " $E_SEC " in *name=rootless*) ROOTLESS=1 ;; esac
     case " $E_SEC " in *name=userns*) USERNS=1 ;; esac
-    kv "Engine" "$E_VER · $E_OS · $(g OSType)/$(g Architecture)"
+    kv "エンジン" "$E_VER · $E_OS · $(g OSType)/$(g Architecture)"
     if ! ver_ge "${E_VER%%[-+]*}" 25.0; then
-      achado ATENCAO docker "Docker Engine $E_VER é antigo (anterior à 25.0, de jan/2024) e está fora do suporte do projeto Docker" "se for o pacote da distribuição (docker.io), considere o Docker Engine do repositório oficial"
+      achado ATENCAO docker "Docker Engine $E_VER は古い (2024 年 1 月の 25.0 より前) ため、Docker プロジェクトのサポート対象外" "ディストリビューションのパッケージ (docker.io) なら、公式リポジトリの Docker Engine を検討すること"
     fi
     case $E_OS in *"Docker Desktop"*)
       IS_DESKTOP=1
-      kv "Kernel da VM do engine" "${E_KERNEL:-?}"
-      achado INFO docker "Docker Desktop: os contêineres rodam numa VM — CPU, RAM e disco do engine são os da VM"
-      achado INFO docker "licença do Docker Desktop: grátis para uso pessoal, educação, open source e empresas com menos de 250 funcionários E menos de US\$ 10 mi de receita anual; fora disso exige assinatura paga" ;;
+      kv "エンジン VM のカーネル" "${E_KERNEL:-?}"
+      achado INFO docker "Docker Desktop: コンテナは VM 内で動く — エンジンの CPU、RAM、ディスクは VM のもの"
+      achado INFO docker "Docker Desktop のライセンス: 個人利用、教育、オープンソース、および従業員 250 人未満「かつ」年間売上 1,000 万米ドル未満の企業は無償。それ以外は有償サブスクリプションが必要" ;;
     esac
-    kv "Recursos vistos pelo engine" "$(g NCPU) CPUs · $(gib_b "$(g MemTotal)") de RAM"
+    kv "エンジンから見たリソース" "$(g NCPU) CPU · RAM $(gib_b "$(g MemTotal)")"
     ds=$(docker info --format '{{range .DriverStatus}}{{index . 0}}={{index . 1}};{{end}}' 2>/dev/null)
-    case $ds in *io.containerd.snapshotter*) store=containerd ;; *) store="clássico (graphdriver)" ;; esac
-    kv "Armazenamento" "$(g Driver) · image store $store · $E_ROOT"
+    case $ds in *io.containerd.snapshotter*) store=containerd ;; *) store="従来型 (graphdriver)" ;; esac
+    kv "ストレージ" "$(g Driver) · イメージストア $store · $E_ROOT"
     if [ "$IS_DESKTOP" = 0 ]; then
-      disco "$E_ROOT" "Disco (dados do Docker)"
-      if [ "$store" = containerd ] && [ "$ROOTLESS" = 0 ]; then disco /var/lib/containerd "Disco (containerd)"; fi
+      disco "$E_ROOT" "ディスク (Docker のデータ)"
+      if [ "$store" = containerd ] && [ "$ROOTLESS" = 0 ]; then disco /var/lib/containerd "ディスク (containerd)"; fi
     fi
     cgv=$(g CgroupVersion)
     [ -n "$cgv" ] && kv "cgroup" "v$cgv ($(g CgroupDriver))"
-    kv "Runtimes" "${E_RUNTIMES:-?}(padrão: $(g DefaultRuntime))"
-    kv "Segurança do engine" "${E_SEC:-?}"
+    kv "ランタイム" "${E_RUNTIMES:-?}(既定: $(g DefaultRuntime))"
+    kv "エンジンのセキュリティ" "${E_SEC:-?}"
     kv "live-restore" "$(g LiveRestore)"
-    kv "Contêineres / imagens" "$(g Running) em execução de $(g Containers) · $(g Images) imagens"
+    kv "コンテナ / イメージ" "$(g Containers) 個中 $(g Running) 個が実行中 · イメージ $(g Images) 個"
     hp=$(g HttpProxy); hsp=$(g HttpsProxy)
-    [ -n "$hp" ] && kv "Proxy HTTP do daemon" "$(mascarar "$hp")"
-    [ -n "$hsp" ] && kv "Proxy HTTPS do daemon" "$(mascarar "$hsp")"
-    [ -n "$hp$hsp" ] && kv "  no_proxy do daemon" "$(curto "$(g NoProxy)")"
-    mir=$(g Mirrors); [ -n "$mir" ] && kv "Mirrors de registry" "$mir"
+    [ -n "$hp" ] && kv "デーモンの HTTP プロキシ" "$(mascarar "$hp")"
+    [ -n "$hsp" ] && kv "デーモンの HTTPS プロキシ" "$(mascarar "$hsp")"
+    [ -n "$hp$hsp" ] && kv "  デーモンの no_proxy" "$(curto "$(g NoProxy)")"
+    mir=$(g Mirrors); [ -n "$mir" ] && kv "レジストリのミラー" "$mir"
     ins=$(g Insecure | tr ' ' '\n' | grep -v -e '^127\.0\.0\.0/8$' -e '^::1/128$' -e '^$' | tr '\n' ' ')
-    [ -n "$ins" ] && achado RISCO docker "registries sem TLS (insecure-registries): $ins" "use TLS ou restrinja a uma rede confiável"
+    [ -n "$ins" ] && achado RISCO docker "TLS なしのレジストリ (insecure-registries): $ins" "TLS を使うか、信頼できるネットワークに限定すること"
     ler_daemon_json
     log=$(g LoggingDriver)
-    kv "Driver de log padrão" "${log:-?}"
+    kv "既定のログドライバー" "${log:-?}"
     if [ "$log" = json-file ] && { [ -z "$DAEMON_JSON" ] || ! grep -q '"max-size"' "$DAEMON_JSON" 2>/dev/null; }; then
-      achado ATENCAO docker "logs json-file sem rotação (padrão do Docker): contêineres verbosos podem encher o disco" \
-        'no daemon.json: "log-opts": {"max-size": "10m", "max-file": "3"}  (ou "log-driver": "local")'
+      achado ATENCAO docker "json-file ログがローテーションなし (Docker の既定): 出力の多いコンテナはディスクを使い切りうる" \
+        'daemon.json で: "log-opts": {"max-size": "10m", "max-file": "3"}  (または "log-driver": "local")'
     fi
     avisos=$(docker info --format '{{range .Warnings}}{{println .}}{{end}}' 2>/dev/null)
     while IFS= read -r w; do
       case $w in
-        *"API is accessible"*) API_EVID="$API_EVID aviso-docker-info" ;;   # tratado em "Segurança"
-        WARNING:*) achado ATENCAO docker "docker info avisa: ${w#WARNING: }" ;;
+        *"API is accessible"*) API_EVID="$API_EVID aviso-docker-info" ;;   # 「セキュリティ」の項で扱う
+        WARNING:*) achado ATENCAO docker "docker info の警告: ${w#WARNING: }" ;;
       esac
     done <<EOF
 $avisos
 EOF
-    docker system df --format '{{.Type}}: {{.Size}} — recuperável: {{.Reclaimable}}' 2>/dev/null | sed 's/^/  · /'
+    docker system df --format '{{.Type}}: {{.Size}} — 回収可能: {{.Reclaimable}}' 2>/dev/null | sed 's/^/  · /'
   fi
 
   if tem docker; then
     cv=$(docker compose version --short 2>/dev/null)
     if [ -n "$cv" ]; then
-      achado OK docker "Docker Compose $cv (plugin)"
+      achado OK docker "Docker Compose $cv (プラグイン)"
     elif tem docker-compose; then
       lv=$(docker-compose version --short 2>/dev/null)
-      if ver_ge "${lv:-0}" 2.0.0; then achado OK docker "docker-compose $lv (binário standalone v2)"
-      else achado FALTA docker "apenas docker-compose v1 ($lv), descontinuado" "instale o plugin docker compose (https://docs.docker.com/compose/install/)"; fi
+      if ver_ge "${lv:-0}" 2.0.0; then achado OK docker "docker-compose $lv (スタンドアロンバイナリ v2)"
+      else achado FALTA docker "廃止済みの docker-compose v1 ($lv) しかない" "docker compose プラグインをインストールする (https://docs.docker.com/compose/install/)"; fi
     else
-      achado FALTA docker "Docker Compose ausente (necessário para vários contêineres interligados)" "https://docs.docker.com/compose/install/"
+      achado FALTA docker "Docker Compose がない (相互接続する複数コンテナの運用に必要)" "https://docs.docker.com/compose/install/"
     fi
     bx=$(docker buildx version 2>/dev/null | awk '{ print $2; exit }')
-    kv "Buildx (builds multiplataforma)" "${bx:-ausente}"
+    kv "Buildx (マルチ arch ビルド)" "${bx:-なし}"
   fi
   outros=""
   for r in podman nerdctl ctr colima limactl orb rdctl; do tem "$r" && outros="$outros $r"; done
-  [ -n "$outros" ] && kv "Outros runtimes/ferramentas" "${outros# }"
+  [ -n "$outros" ] && kv "その他のランタイム/ツール" "${outros# }"
   if [ "$SO" = Linux ] && [ "$INIT" = systemd ] && tem systemctl && tem docker && [ "$IS_DESKTOP" = 0 ]; then
     if [ "$ROOTLESS" = 1 ]; then
-      kv "Serviço docker (rootless)" "$(systemctl --user is-active docker 2>/dev/null) / no login: $(systemctl --user is-enabled docker 2>/dev/null)"
+      kv "docker サービス (rootless)" "$(systemctl --user is-active docker 2>/dev/null) / ログイン時の自動起動: $(systemctl --user is-enabled docker 2>/dev/null)"
       lg=$(loginctl show-user "$USUARIO" -p Linger --value 2>/dev/null)
       if [ "$lg" = no ]; then
-        achado ATENCAO docker "linger desativado: o Docker rootless para quando $USUARIO encerra a sessão" "sudo loginctl enable-linger $USUARIO"
+        achado ATENCAO docker "linger が無効: $USUARIO がセッションを終えると rootless Docker も停止する" "sudo loginctl enable-linger $USUARIO"
       fi
     else
       at=$(systemctl is-active docker 2>/dev/null); en=$(systemctl is-enabled docker 2>/dev/null)
-      kv "Serviço docker (systemd)" "${at:-?} / no boot: ${en:-?}"
+      kv "docker サービス (systemd)" "${at:-?} / 起動時の自動起動: ${en:-?}"
       if [ "$en" = disabled ] && [ "$(systemctl is-enabled docker.socket 2>/dev/null)" != enabled ]; then
-        achado ATENCAO docker "o Docker não inicia sozinho no boot" "sudo systemctl enable docker containerd"
+        achado ATENCAO docker "Docker が起動時に自動で開始しない" "sudo systemctl enable docker containerd"
       fi
     fi
   fi
 }
 
 # ----------------------------------------------------------------------------- 4
-# O inspect avalia o template com missingkey=error: chaves que podem faltar (Health em contêiner
-# sem healthcheck, Name em bind mount, SizeRw sem --size) são lidas com "index", que tolera ausência.
-# shellcheck disable=SC2016  # template Go: os $ são do Docker, não do shell
+# inspect はテンプレートを missingkey=error で評価する: 欠けうるキー (healthcheck のない
+# コンテナの Health、バインドマウントの Name、--size なしの SizeRw) は欠損を許す "index" で読む。
+# shellcheck disable=SC2016  # Go テンプレート: $ は Docker 側のもので、シェルのものではない
 FMT_INS='{{.Name}}|{{.Config.Image}}|{{.State.Status}}|{{with index .State "Health"}}{{.Status}}{{end}}|{{.HostConfig.Privileged}}|{{.HostConfig.NetworkMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.ShmSize}}|{{with index .HostConfig "DeviceRequests"}}gpu{{end}}|{{.HostConfig.Runtime}}|{{.Config.User}}|{{.HostConfig.RestartPolicy.Name}}|{{index . "SizeRw"}}|{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostIp}}={{.HostPort}}={{$p}} {{end}}{{end}}|{{range .Mounts}}{{.Type}}:{{with index . "Name"}}{{.}}{{else}}{{.Source}}{{end}}>{{.Destination}}{{if not .RW}}(ro){{end}};{{end}}'
-# Entrada: saída de "docker diff". Ignora diretórios que só aparecem por conter algo alterado
-# e caminhos voláteis; conta modelos baixados para dentro do contêiner.  Saída: N|MODELOS|exemplos
-# shellcheck disable=SC2016  # programa awk: os $ são do awk
+# 入力: "docker diff" の出力。変更物を含むという理由だけで現れるディレクトリと揮発性のパスは
+# 無視し、コンテナ内にダウンロードされたモデルを数える。出力: 件数|モデル数|例
+# shellcheck disable=SC2016  # awk プログラム: $ は awk のもの
 AWK_DRIFT='
 BEGIN { nd = split(D, dst, ";") }
 { p = substr($0, 3)
@@ -495,7 +504,7 @@ END { c = 0; m = 0; ex = ""
 conteiner_um() {
   if ! _l=$(docker inspect --size --format "$FMT_INS" "$1" 2>&1); then
     if ! _l=$(docker inspect --format "$FMT_INS" "$1" 2>&1); then
-      achado INFO conteiner "não foi possível analisar o contêiner $1: $(primeira "$_l")"; return 0
+      achado INFO conteiner "コンテナ $1 を解析できなかった: $(primeira "$_l")"; return 0
     fi
   fi
   IFS='|' read -r c_nome c_img c_st c_hl c_priv c_net c_ipc c_shm c_gpu c_rt c_usr c_rst c_srw c_pts c_mnts <<EOF
@@ -504,25 +513,25 @@ EOF
   c_nome=${c_nome#/}
   printf '  • %s  [%s]  %s%s\n' "$c_nome" "$c_img" "$c_st" "${c_hl:+ ($c_hl)}"
   if [ -n "$c_pts" ]; then
-    printf '      portas: %s\n' "$(printf '%s\n' "$c_pts" | tr ' ' '\n' | awk -F= 'NF >= 3 { ip = $1; if (ip == "" || ip == "0.0.0.0" || ip == "::") ip = "*"
+    printf '      ポート: %s\n' "$(printf '%s\n' "$c_pts" | tr ' ' '\n' | awk -F= 'NF >= 3 { ip = $1; if (ip == "" || ip == "0.0.0.0" || ip == "::") ip = "*"
       k = ip ":" $2 "→" $3; if (!(k in s)) { s[k] = 1; o = o (o == "" ? "" : ", ") k } } END { print o }')"
   fi
   if [ -n "$c_mnts" ]; then
-    printf '      montagens (dados fora da imagem): %s\n' "$(printf '%s' "$c_mnts" | tr ';' '\n' | awk 'NF { i = index($0, ":"); t = substr($0, 1, i - 1); r = substr($0, i + 1); j = 0
+    printf '      マウント (イメージ外のデータ): %s\n' "$(printf '%s' "$c_mnts" | tr ';' '\n' | awk 'NF { i = index($0, ":"); t = substr($0, 1, i - 1); r = substr($0, i + 1); j = 0
       for (k = length(r); k > 0; k--) if (substr(r, k, 1) == ">") { j = k; break }
       if (j == 0) next
       o = o (o == "" ? "" : "; ") t " " substr(r, 1, j - 1) " → " substr(r, j + 1) } END { print o }')"
   fi
-  [ "$c_priv" = true ] && achado RISCO conteiner "'$c_nome' roda com --privileged (acesso amplo ao host)" "remova o privileged e conceda só as capabilities/dispositivos necessários"
+  [ "$c_priv" = true ] && achado RISCO conteiner "'$c_nome' が --privileged で実行されている (ホストへの広範なアクセス)" "privileged を外し、必要なケーパビリティ/デバイスだけを付与すること"
   case ";$c_mnts" in *";bind:/var/run/docker.sock>"*|*";bind:/run/docker.sock>"*)
-    achado RISCO conteiner "'$c_nome' monta o socket do Docker: quem controla este contêiner controla a máquina" "evite; se for indispensável, use um proxy de socket com permissões mínimas" ;;
+    achado RISCO conteiner "'$c_nome' が Docker のソケットをマウントしている: このコンテナを制御できる者はマシンを制御できる" "避けること。不可欠なら最小権限のソケットプロキシを使う" ;;
   esac
-  case ";$c_mnts" in *";bind:/>"*) achado RISCO conteiner "'$c_nome' monta a raiz (/) do host" ;; esac
-  [ "$c_net" = host ] && achado ATENCAO conteiner "'$c_nome' usa a rede do host (sem isolamento de rede)"
+  case ";$c_mnts" in *";bind:/>"*) achado RISCO conteiner "'$c_nome' がホストのルート (/) をマウントしている" ;; esac
+  [ "$c_net" = host ] && achado ATENCAO conteiner "'$c_nome' がホストのネットワークを使用 (ネットワーク隔離なし)"
   if [ "$c_st" = running ]; then
     case $c_usr in ""|root|0|0:*|root:*) comoroot=$((comoroot + 1)) ;; esac
-    case $c_rst in ""|no) achado INFO conteiner "'$c_nome' não volta sozinho após reiniciar a máquina (restart: no)" ;; esac
-    [ "$c_hl" = unhealthy ] && achado ATENCAO conteiner "'$c_nome' está unhealthy (o healthcheck está falhando)" "veja: docker inspect --format '{{json .State.Health}}' $c_nome"
+    case $c_rst in ""|no) achado INFO conteiner "'$c_nome' はマシンの再起動後に自動復帰しない (restart: no)" ;; esac
+    [ "$c_hl" = unhealthy ] && achado ATENCAO conteiner "'$c_nome' が unhealthy (healthcheck が失敗中)" "確認: docker inspect --format '{{json .State.Health}}' $c_nome"
     _vistos=" "
     while IFS= read -r _b; do
       [ -n "$_b" ] || continue
@@ -531,8 +540,8 @@ EOF
       case $_vistos in *" $_hp "*) continue ;; esac
       _vistos="$_vistos$_hp "
       _svc=$(porta_sensivel "$_cp") || continue
-      achado ATENCAO conteiner "'$c_nome' publica $_svc (porta $_cp do contêiner) em todas as interfaces do host, porta $_hp: acessível por outras máquinas da rede" \
-        "se só outros contêineres usam, remova o 'ports:' (use a rede interna do compose); se o acesso é local, publique em 127.0.0.1:$_hp:$_cp"
+      achado ATENCAO conteiner "'$c_nome' が $_svc (コンテナのポート $_cp) をホストの全インターフェースのポート $_hp で公開: ネットワーク上の他マシンからアクセス可能" \
+        "他のコンテナからしか使わないなら 'ports:' を削除 (compose の内部ネットワークを使う)。ローカルアクセスのみなら 127.0.0.1:$_hp:$_cp で公開する"
     done <<EOF
 $(printf '%s\n' "$c_pts" | tr ' ' '\n')
 EOF
@@ -540,12 +549,12 @@ EOF
   if [ "$c_gpu" = gpu ] || [ "$c_rt" = nvidia ]; then
     _mb=$(awk -v b="${c_shm:-0}" 'BEGIN { printf "%d", b / 1048576 }')
     if [ "$c_ipc" != host ] && [ "$_mb" -le 64 ]; then
-      achado ATENCAO conteiner "'$c_nome' usa GPU com /dev/shm de $_mb MB (padrão do Docker)" "PyTorch com DataLoader multi-worker costuma precisar de mais: shm_size: \"2gb\" no compose"
+      achado ATENCAO conteiner "'$c_nome' は GPU を使うが /dev/shm が $_mb MB (Docker の既定)" "マルチワーカーの DataLoader を使う PyTorch は通常これより多く必要: compose で shm_size: \"2gb\""
     else
-      achado INFO conteiner "'$c_nome' usa GPU (/dev/shm: $_mb MB${c_ipc:+, ipc=$c_ipc})"
+      achado INFO conteiner "'$c_nome' は GPU を使用 (/dev/shm: $_mb MB${c_ipc:+, ipc=$c_ipc})"
     fi
   fi
-  _dst=$(printf '%s' "$c_mnts" | tr ';' '\n' | sed -n 's/(ro)$//; s/.*>\([^>]*\)$/\1/p' | tr '\n' ';')   # pontos de montagem
+  _dst=$(printf '%s' "$c_mnts" | tr ';' '\n' | sed -n 's/(ro)$//; s/.*>\([^>]*\)$/\1/p' | tr '\n' ';')   # マウントポイント
   _dr=$(docker diff "$1" 2>/dev/null | sort -k2 | awk -v D="$_dst" "$AWK_DRIFT")
   _dc=${_dr%%|*}; _r=${_dr#*|}; _dmod=${_r%%|*}; _dx=${_r#*|}
   _sz=""
@@ -553,168 +562,168 @@ EOF
     if [ "$c_srw" -gt 0 ]; then _sz=$(awk -v b="$c_srw" 'BEGIN { if (b >= 1073741824) printf "%.1f GB", b / 1073741824; else printf "%.1f MB", b / 1048576 }'); fi ;;
   esac
   if [ "${_dc:-0}" -gt 0 ]; then
-    achado ATENCAO conteiner "'$c_nome' tem $_dc arquivo(s) criados/alterados dentro do contêiner${_sz:+ (camada gravável: $_sz)} — isso NÃO vai junto com a imagem" \
-      "veja: docker diff $c_nome   (ex.: $_dx). O que for código/config vai para o Dockerfile; o que for dado, para um volume"
+    achado ATENCAO conteiner "'$c_nome' のコンテナ内で $_dc 個のファイルが作成/変更されている${_sz:+ (書き込み可能レイヤー: $_sz)} — これはイメージには「含まれない」" \
+      "確認: docker diff $c_nome   (例: $_dx)。コード/設定は Dockerfile へ、データはボリュームへ移すこと"
   fi
   if [ "${_dmod:-0}" -gt 0 ]; then
-    achado ATENCAO conteiner "'$c_nome' guarda modelos baixados (cache Hugging Face/Torch/Ollama) dentro do contêiner: numa máquina sem internet eles não existirão" \
-      "monte o cache num volume (ex.: HF_HOME apontando para o volume) ou inclua os pesos na imagem"
+    achado ATENCAO conteiner "'$c_nome' はダウンロードしたモデル (Hugging Face/Torch/Ollama のキャッシュ) をコンテナ内に保持している: インターネットのないマシンにはそれらは存在しない" \
+      "キャッシュをボリュームにマウントする (例: HF_HOME をボリュームに向ける) か、重みをイメージに含めること"
   fi
   return 0
 }
 
 conteineres_sec() {
   [ "$ENGINE" = 1 ] || return 0
-  sec "Contêineres e projetos existentes"
+  sec "既存のコンテナとプロジェクト"
   if docker compose version >/dev/null 2>&1; then
     cls=$(docker compose ls -a 2>/dev/null) || cls=$(docker compose ls 2>/dev/null)
     np=$(printf '%s\n' "$cls" | sed '1d' | contar)
     if [ "${np:-0}" -gt 0 ]; then
-      kv "Projetos Compose" "$np (CONFIG FILES = onde está o compose de cada um)"
+      kv "Compose プロジェクト" "$np (CONFIG FILES = 各 compose ファイルの場所)"
       printf '%s\n' "$cls" | sed 's/^/    /'
     else
-      kv "Projetos Compose" "nenhum"
+      kv "Compose プロジェクト" "なし"
     fi
   fi
   total=$(docker ps -aq 2>/dev/null | contar)
-  if [ "${total:-0}" -eq 0 ]; then kv "Contêineres" "nenhum"; return 0; fi
-  kv "Contêineres" "$total (analisando até 30, os mais recentes primeiro)"
+  if [ "${total:-0}" -eq 0 ]; then kv "コンテナ" "なし"; return 0; fi
+  kv "コンテナ" "$total (新しい順に最大 30 個を解析)"
   DPORTAS=$(docker ps --format '{{.Ports}}' 2>/dev/null | tr ',' '\n' | sed -n 's/.*:\([0-9][0-9]*\)\(-[0-9]*\)\{0,1\}->.*/\1/p' | sort -n -u | tr '\n' ' ')
   comoroot=0
   for id in $(docker ps -aq 2>/dev/null | head -n 30); do conteiner_um "$id"; done
-  [ "$total" -gt 30 ] && printf '    … e mais %s contêiner(es) não analisados\n' "$((total - 30))"
-  [ "$comoroot" -gt 0 ] && achado INFO conteiner "$comoroot contêiner(es) em execução rodam como root dentro do contêiner (comum, porém menos seguro)"
+  [ "$total" -gt 30 ] && printf '    … ほか %s 個のコンテナは未解析\n' "$((total - 30))"
+  [ "$comoroot" -gt 0 ] && achado INFO conteiner "実行中のコンテナのうち $comoroot 個がコンテナ内で root として動作 (一般的だが安全性は低い)"
   return 0
 }
 
 # ----------------------------------------------------------------------------- 5
 api_tcp() {
   _remoto="" _local=""
-  case "$API_EVID" in *aviso-docker-info*) _remoto="o próprio docker info avisa" ;; esac
+  case "$API_EVID" in *aviso-docker-info*) _remoto="docker info 自身が警告している" ;; esac
   _ads=$(printf '%s\n' "$PORTAS" | awk '$2 == 2375 { print $1 }' | sort -u)
-  while IFS= read -r _ad; do   # while-read, não "for x in $(...)": o endereço "*" seria expandido como glob
+  while IFS= read -r _ad; do   # "for x in $(...)" ではなく while-read: アドレス "*" がグロブ展開されてしまうため
     case $_ad in
       "") ;;
-      127.0.0.1|::1|"[::1]") _local="porta 2375 em $_ad" ;;
-      "*"|0.0.0.0|"[::]"|::) _remoto="${_remoto:+$_remoto; }porta 2375 aberta em todas as interfaces" ;;
-      *) _remoto="${_remoto:+$_remoto; }porta 2375 aberta em $_ad" ;;
+      127.0.0.1|::1|"[::1]") _local="ポート 2375 ($_ad)" ;;
+      "*"|0.0.0.0|"[::]"|::) _remoto="${_remoto:+$_remoto; }ポート 2375 が全インターフェースで開放" ;;
+      *) _remoto="${_remoto:+$_remoto; }ポート 2375 が $_ad で開放" ;;
     esac
   done <<EOF
 $_ads
 EOF
   _cfgs="/etc/docker/daemon.json /etc/default/docker /etc/sysconfig/docker"
   for _f in /etc/systemd/system/docker.service.d/*.conf; do [ -r "$_f" ] && _cfgs="$_cfgs $_f"; done
-  # shellcheck disable=SC2086  # lista de arquivos: separação proposital
+  # shellcheck disable=SC2086  # ファイルのリスト: 分割は意図的
   _tcp=$(grep -hs 'tcp://' $_cfgs 2>/dev/null | head -n 1)
   if [ -n "$_tcp" ]; then
     # shellcheck disable=SC2086
     if grep -qs -e '"tlsverify"[[:space:]]*:[[:space:]]*true' -e '--tlsverify' $_cfgs; then
-      achado INFO seg "API do Docker em TCP configurada com TLS (tlsverify)"
+      achado INFO seg "TCP 上の Docker API は TLS (tlsverify) 付きで設定されている"
     else
-      case $_tcp in *127.0.0.1*|*localhost*) _local="${_local:-configuração local em TCP}" ;; *) _remoto="${_remoto:+$_remoto; }configuração com tcp:// sem tlsverify" ;; esac
+      case $_tcp in *127.0.0.1*|*localhost*) _local="${_local:-TCP によるローカル設定}" ;; *) _remoto="${_remoto:+$_remoto; }tlsverify なしの tcp:// 設定" ;; esac
     fi
   fi
   if [ -n "$_remoto" ]; then
-    achado RISCO seg "API do Docker acessível pela rede SEM TLS ($_remoto): quem alcança essa porta controla a máquina como root" \
-      "feche a 2375; para acesso remoto use SSH (docker -H ssh://usuario@host) ou TLS mútuo na 2376"
+    achado RISCO seg "Docker API が TLS「なし」でネットワークから到達可能 ($_remoto): このポートに到達できる者はマシンを root として制御できる" \
+      "2375 を閉じること。リモートアクセスには SSH (docker -H ssh://user@host) か 2376 での相互 TLS を使う"
   elif [ -n "$_local" ]; then
-    achado ATENCAO seg "API do Docker sem TLS ($_local): qualquer processo local consegue controlar o Docker" "prefira o socket Unix padrão (ou SSH)"
+    achado ATENCAO seg "TLS なしの Docker API ($_local): ローカルの任意のプロセスが Docker を制御できる" "標準の Unix ソケット (または SSH) を推奨"
   fi
   if printf '%s\n' "$PORTAS" | awk '$2 == 2376 { f = 1 } END { exit !f }'; then
-    achado INFO seg "porta 2376 em escuta (normalmente a API do Docker com TLS)"
+    achado INFO seg "ポート 2376 が待ち受け中 (通常は TLS 付きの Docker API)"
   fi
 }
 
 rootless_viabilidade() {
   _faltas=""
   _add() { if [ -z "$_faltas" ]; then _faltas=$1; else _faltas="$_faltas; $1"; fi; }
-  if ! tem newuidmap || ! tem newgidmap; then _add "pacote uidmap (newuidmap/newgidmap)"; fi
+  if ! tem newuidmap || ! tem newgidmap; then _add "uidmap パッケージ (newuidmap/newgidmap)"; fi
   if [ "$UID_ATUAL" -ne 0 ]; then
     for _f in /etc/subuid /etc/subgid; do
       _n=$(awk -F: -v u="$USUARIO" -v i="$UID_ATUAL" '$1 == u || $1 == i { s += $3 } END { print s + 0 }' "$_f" 2>/dev/null)
-      [ "${_n:-0}" -ge 65536 ] || _add "$_f com ≥ 65.536 IDs para $USUARIO (hoje: ${_n:-0})"
+      [ "${_n:-0}" -ge 65536 ] || _add "$USUARIO 用に 65,536 個以上の ID を持つ $_f (現在: ${_n:-0})"
     done
   fi
   _mx=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null)
-  [ "${_mx:-1}" -gt 0 ] || _add "user namespaces desativados (user.max_user_namespaces=0)"
+  [ "${_mx:-1}" -gt 0 ] || _add "ユーザー名前空間が無効 (user.max_user_namespaces=0)"
   [ "$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null)" = 0 ] && _add "kernel.unprivileged_userns_clone=0"
   _kv=$(uname -r | sed 's/[^0-9.].*$//')
-  if ! ver_ge "$_kv" 5.11 && ! tem fuse-overlayfs; then _add "kernel < 5.11 sem fuse-overlayfs (armazenamento eficiente)"; fi
+  if ! ver_ge "$_kv" 5.11 && ! tem fuse-overlayfs; then _add "カーネル < 5.11 で fuse-overlayfs なし (効率的なストレージ)"; fi
   if [ ! -f /sys/fs/cgroup/cgroup.controllers ]; then
-    achado INFO seg "cgroup v1: no modo rootless, limites de CPU/memória por contêiner exigem cgroup v2 + systemd"
+    achado INFO seg "cgroup v1: rootless モードでコンテナごとの CPU/メモリ制限を使うには cgroup v2 + systemd が必要"
   fi
   if [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
-    achado INFO seg "user namespaces restritos pelo AppArmor (Ubuntu 24.04+): o pacote docker-ce-rootless-extras já traz o perfil necessário; instalando pelo script, é preciso criá-lo"
+    achado INFO seg "ユーザー名前空間が AppArmor で制限されている (Ubuntu 24.04+): docker-ce-rootless-extras パッケージには必要なプロファイルが含まれるが、スクリプトでインストールする場合は自分で作成する必要がある"
   fi
   if [ -n "$_faltas" ]; then
-    _nota=""; [ "$UID_ATUAL" -eq 0 ] && _nota=" · /etc/subuid e /etc/subgid não avaliados: rode como o usuário que vai operar o Docker"
-    achado ATENCAO seg "modo rootless ainda não viável — faltam: $_faltas" "https://docs.docker.com/engine/security/rootless/$_nota"
+    _nota=""; [ "$UID_ATUAL" -eq 0 ] && _nota=" · /etc/subuid と /etc/subgid は未評価: Docker を操作するユーザーで実行すること"
+    achado ATENCAO seg "rootless モードはまだ実現できない — 不足: $_faltas" "https://docs.docker.com/engine/security/rootless/$_nota"
   elif [ "$UID_ATUAL" -eq 0 ]; then
-    achado INFO seg "pré-requisitos de sistema do rootless atendidos; /etc/subuid e /etc/subgid não foram avaliados (rode como o usuário que vai operar o Docker)"
+    achado INFO seg "rootless のシステム前提条件は充足。/etc/subuid と /etc/subgid は未評価 (Docker を操作するユーザーで実行すること)"
   else
-    _extra=""; tem dockerd-rootless-setuptool.sh && _extra=" (dockerd-rootless-setuptool.sh presente)"
-    achado OK seg "pré-requisitos do modo rootless atendidos$_extra"
+    _extra=""; tem dockerd-rootless-setuptool.sh && _extra=" (dockerd-rootless-setuptool.sh あり)"
+    achado OK seg "rootless モードの前提条件は充足$_extra"
   fi
 }
 
 seguranca_sec() {
-  sec "Segurança e modo rootless"
+  sec "セキュリティと rootless モード"
   if [ "$ENGINE" = 1 ]; then
-    if [ "$ROOTLESS" = 1 ]; then achado OK seg "daemon Docker em modo rootless"
-    elif [ "$USERNS" = 1 ]; then achado OK seg "daemon com userns-remap (root do contêiner ≠ root do host)"
-    elif [ "$IS_DESKTOP" = 1 ]; then achado INFO seg "Docker Desktop: o engine roda isolado numa VM"
-    else achado INFO seg "daemon Docker rootful (modo padrão: o daemon roda como root)"
+    if [ "$ROOTLESS" = 1 ]; then achado OK seg "Docker デーモンは rootless モード"
+    elif [ "$USERNS" = 1 ]; then achado OK seg "デーモンは userns-remap 有効 (コンテナの root ≠ ホストの root)"
+    elif [ "$IS_DESKTOP" = 1 ]; then achado INFO seg "Docker Desktop: エンジンは VM 内で隔離されて動作"
+    else achado INFO seg "Docker デーモンは rootful (既定のモード: デーモンは root で動作)"
     fi
   fi
   if [ "$SO" = Linux ]; then
     HUMANOS=$(awk -F: '$3 >= 1000 && $3 < 65534 && $7 !~ /(nologin|false)$/ { n++ } END { print n + 0 }' /etc/passwd 2>/dev/null)
     if tem getent; then MEMBROS_DOCKER=$(getent group docker 2>/dev/null | awk -F: '{ print $4 }'); fi
-    kv "Contas locais com login" "${HUMANOS:-?} (UID ≥ 1000; contas de domínio/LDAP não entram)"
-    kv "Membros do grupo docker" "${MEMBROS_DOCKER:-nenhum}"
+    kv "ログイン可能なアカウント" "${HUMANOS:-?} (UID ≥ 1000。ドメイン/LDAP アカウントは含まない)"
+    kv "docker グループのメンバー" "${MEMBROS_DOCKER:-なし}"
     if [ "$IS_DESKTOP" = 0 ] && [ "$ROOTLESS" = 0 ]; then
       if id -nG 2>/dev/null | tr ' ' '\n' | grep -qx docker; then
-        achado ATENCAO seg "o usuário $USUARIO está no grupo docker: isso equivale a acesso root a esta máquina" "aceitável em máquina pessoal de um só usuário; em servidor compartilhado, prefira o modo rootless"
+        achado ATENCAO seg "ユーザー $USUARIO は docker グループに所属: これはこのマシンへの root アクセスと同等" "単一ユーザーの個人マシンなら許容範囲。共有サーバーでは rootless モードを推奨"
       fi
       if [ -S /var/run/docker.sock ]; then
         perm=$(stat -L -c '%A %U:%G' /var/run/docker.sock 2>/dev/null)
-        kv "Socket /var/run/docker.sock" "${perm:-?}"
-        case $perm in ????????w*) achado RISCO seg "socket do Docker gravável por qualquer usuário (equivale a dar root a todos)" "sudo chmod 660 /var/run/docker.sock e descubra o que alterou a permissão" ;; esac
+        kv "ソケット /var/run/docker.sock" "${perm:-?}"
+        case $perm in ????????w*) achado RISCO seg "Docker のソケットが全ユーザーから書き込み可能 (全員に root を与えるのと同等)" "sudo chmod 660 /var/run/docker.sock を実行し、権限を変更した原因を調べること" ;; esac
       fi
     fi
   fi
   api_tcp
   if [ "$SO" = Linux ]; then
-    [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] && kv "AppArmor" "ativo"
+    [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] && kv "AppArmor" "有効"
     if tem getenforce; then
       se=$(getenforce 2>/dev/null); kv "SELinux" "${se:-?}"
       case $se in
-        Enforcing) achado INFO seg "SELinux Enforcing: bind mounts no compose precisam do sufixo :z ou :Z para o contêiner ler/gravar" ;;
-        Permissive) achado ATENCAO seg "SELinux em modo Permissive (só registra violações, não bloqueia)" ;;
+        Enforcing) achado INFO seg "SELinux が Enforcing: compose のバインドマウントをコンテナが読み書きするには :z または :Z の接尾辞が必要" ;;
+        Permissive) achado ATENCAO seg "SELinux が Permissive モード (違反を記録するだけで遮断しない)" ;;
       esac
     fi
     if [ "$IS_DESKTOP" = 0 ]; then
       if [ "$ROOTLESS" = 1 ]; then
         ups=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null)
         if [ "${ups:-1024}" -gt 80 ]; then
-          achado INFO seg "rootless: publicar portas abaixo de ${ups:-1024} (ex.: 80/443) exige ajuste" "sudo setcap cap_net_bind_service=ep \$(which rootlesskit) && systemctl --user restart docker"
+          achado INFO seg "rootless: ${ups:-1024} 未満のポート (例: 80/443) の公開には調整が必要" "sudo setcap cap_net_bind_service=ep \$(which rootlesskit) && systemctl --user restart docker"
         fi
       else
         rootless_viabilidade
       fi
     fi
     if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf 2>/dev/null; then
-      kv "Firewall" "ufw ativo"
-      [ "$ENGINE" = 1 ] && achado ATENCAO seg "ufw ativo: portas publicadas pelo Docker NÃO passam pelas regras do ufw" \
-        "publique em 127.0.0.1 quando o acesso for local, ou filtre na cadeia DOCKER-USER"
+      kv "ファイアウォール" "ufw 有効"
+      [ "$ENGINE" = 1 ] && achado ATENCAO seg "ufw 有効: Docker が公開したポートは ufw のルールを「経由しない」" \
+        "ローカルアクセスのみなら 127.0.0.1 で公開するか、DOCKER-USER チェーンでフィルタリングすること"
     elif tem systemctl && [ "$(systemctl is-active firewalld 2>/dev/null)" = active ]; then
-      kv "Firewall" "firewalld ativo"
+      kv "ファイアウォール" "firewalld 有効"
     else
-      achado INFO seg "nenhum firewall de host (ufw/firewalld) ativo detectado"
+      achado INFO seg "有効なホストファイアウォール (ufw/firewalld) は検出されなかった"
     fi
     if tem timedatectl; then
       ntp=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)
-      if [ "$ntp" = yes ]; then kv "Relógio sincronizado (NTP)" "sim"
-      elif [ -n "$ntp" ]; then achado ATENCAO seg "relógio não sincronizado (NTP)" "certificados TLS e logs dependem da hora certa: sudo timedatectl set-ntp true"; fi
+      if [ "$ntp" = yes ]; then kv "時刻同期 (NTP)" "済み"
+      elif [ -n "$ntp" ]; then achado ATENCAO seg "時刻が同期されていない (NTP)" "TLS 証明書とログは正確な時刻に依存する: sudo timedatectl set-ntp true"; fi
     fi
     sb=""
     if tem mokutil; then sb=$(mokutil --sb-state 2>/dev/null | head -n 1); fi
@@ -725,24 +734,24 @@ seguranca_sec() {
           case $(od -An -t u1 "$_f" 2>/dev/null | awk '{ print $NF }') in 1) sb="SecureBoot enabled" ;; 0) sb="SecureBoot disabled" ;; esac
         done
       else
-        sb="sem UEFI visível (BIOS legado ou VM sem UEFI): Secure Boot não se aplica"
+        sb="UEFI が見えない (レガシー BIOS または UEFI なしの VM): Secure Boot は該当しない"
       fi
     fi
     case $sb in *" enabled"*) SECUREBOOT=1 ;; esac
     [ -n "$sb" ] && kv "Secure Boot" "$sb"
   elif [ "$SO" = Darwin ]; then
     fw=$(/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null)
-    [ -n "$fw" ] && kv "Firewall do macOS" "$fw"
+    [ -n "$fw" ] && kv "macOS のファイアウォール" "$fw"
   fi
 }
 
 # ----------------------------------------------------------------------------- 6
 gpu_sec() {
-  sec "GPU e aceleração"
+  sec "GPU とアクセラレーション"
   if [ "$SO" = Darwin ]; then
     gp=$(system_profiler SPDisplaysDataType 2>/dev/null | sed -n 's/^ *Chipset Model: //p' | awk '{ printf "%s%s", (NR > 1 ? "; " : ""), $0 }')
-    kv "GPU(s)" "${gp:-?}"
-    achado ATENCAO gpu "no macOS os contêineres não acessam a GPU (Metal): modelos em contêiner rodam só em CPU" "para usar a GPU do Mac, o modelo precisa rodar fora do Docker (nativo)"
+    kv "GPU" "${gp:-?}"
+    achado ATENCAO gpu "macOS ではコンテナから GPU (Metal) にアクセスできない: コンテナ内のモデルは CPU のみで動く" "Mac の GPU を使うには、モデルを Docker の外 (ネイティブ) で動かす必要がある"
     return 0
   fi
   amd=0 intel=0 SMI=""
@@ -758,13 +767,13 @@ gpu_sec() {
   fi
   if tem nvidia-smi; then SMI=nvidia-smi; NV=1
   elif [ -x /usr/lib/wsl/lib/nvidia-smi ]; then SMI=/usr/lib/wsl/lib/nvidia-smi; NV=1; fi
-  [ "$EH_WSL" = 1 ] && [ -e /dev/dxg ] && kv "GPU paravirtualizada (WSL)" "/dev/dxg presente"
+  [ "$EH_WSL" = 1 ] && [ -e /dev/dxg ] && kv "準仮想化 GPU (WSL)" "/dev/dxg あり"
   if [ "$NV" = 0 ] && [ "$amd" = 0 ]; then
-    achado INFO gpu "nenhuma GPU NVIDIA/AMD detectada: modelos rodarão em CPU (veja RAM e instruções AVX acima)"
+    achado INFO gpu "NVIDIA/AMD の GPU は未検出: モデルは CPU で動く (上記の RAM と AVX 命令を参照)"
   fi
   if [ "$NV" = 1 ]; then
     mod=$(sed -n 's/^NVRM version: *//p' /proc/driver/nvidia/version 2>/dev/null | head -n 1)
-    [ -n "$mod" ] && kv "Módulo do kernel NVIDIA" "$(primeira "$mod")"
+    [ -n "$mod" ] && kv "NVIDIA カーネルモジュール" "$(primeira "$mod")"
     gq="" smi_err=""
     if [ -n "$SMI" ]; then
       if gq=$("$SMI" --query-gpu=name,driver_version,memory.total,compute_cap --format=csv,noheader 2>&1); then :
@@ -775,40 +784,40 @@ gpu_sec() {
       printf '%s\n' "$gq" | sed 's/^/  · GPU: /'
       drv=$(printf '%s\n' "$gq" | awk -F', ' 'NR == 1 { print $2 }')
       cmax=$("$SMI" 2>/dev/null | sed -n 's/.*CUDA Version: *\([0-9][0-9.]*\).*/\1/p' | head -n 1)
-      achado OK gpu "driver NVIDIA $drv funcionando · suporta CUDA até ${cmax:-?}"
+      achado OK gpu "NVIDIA ドライバー $drv は動作中 · CUDA ${cmax:-?} まで対応"
       if [ -n "$cmax" ]; then
-        kv "  o que isso significa" "imagens feitas com CUDA mais novo que $cmax podem recusar iniciar ('unsatisfied condition: cuda>=…')"
+        kv "  その意味" "$cmax より新しい CUDA でビルドしたイメージは起動を拒否することがある ('unsatisfied condition: cuda>=…')"
         if ! ver_ge "$cmax" 12.0; then
-          achado ATENCAO gpu "o driver só suporta até CUDA $cmax: a maioria das imagens atuais de IA (CUDA 12.x/13.x) não vai rodar" "atualize o driver NVIDIA"
+          achado ATENCAO gpu "ドライバーは CUDA $cmax までしか対応しない: 現行の AI イメージ (CUDA 12.x/13.x) の多くは動かない" "NVIDIA ドライバーを更新すること"
         fi
       fi
       ccmin=$(printf '%s\n' "$gq" | awk -F', ' 'NF >= 4 && $4 ~ /^[0-9]+[.][0-9]+$/ { print $4 }' | sort -n | head -n 1)
       if [ -n "$ccmin" ] && ! ver_ge "$ccmin" 5.0; then
-        achado ATENCAO gpu "GPU Kepler ou anterior (compute capability $ccmin): sem suporte nas imagens com CUDA 12 ou 13" "na prática, só imagens antigas com CUDA 11.x; para IA atual, considere outra GPU"
+        achado ATENCAO gpu "Kepler 以前の GPU (compute capability $ccmin): CUDA 12/13 のイメージでは非対応" "実質的に CUDA 11.x の古いイメージのみ。現在の AI 用途には別の GPU を検討すること"
       elif [ -n "$ccmin" ] && ! ver_ge "$ccmin" 7.5; then
-        achado ATENCAO gpu "GPU com compute capability $ccmin (anterior à Turing): o CUDA 13 removeu o suporte a Maxwell, Pascal e Volta" \
-          "use imagens com CUDA 12.x e confira se o build do seu framework (ex.: PyTorch) ainda inclui esta arquitetura"
+        achado ATENCAO gpu "compute capability $ccmin の GPU (Turing より前): CUDA 13 で Maxwell、Pascal、Volta のサポートが削除された" \
+          "CUDA 12.x のイメージを使い、フレームワーク (例: PyTorch) のビルドがまだこのアーキテクチャを含むか確認すること"
       fi
     else
-      msg="GPU NVIDIA detectada, mas o driver não responde"
+      msg="NVIDIA GPU を検出したが、ドライバーが応答しない"
       [ -n "$smi_err" ] && msg="$msg ($smi_err)"
-      [ -z "$SMI" ] && msg="$msg (nvidia-smi ausente)"
-      dica="instale/repare o driver NVIDIA pelo gerenciador de pacotes da distribuição e reinicie"
-      grep -q '^nouveau ' /proc/modules 2>/dev/null && dica="o driver aberto nouveau está carregado, e o CUDA exige o driver da NVIDIA: $dica"
-      [ "$SECUREBOOT" = 1 ] && dica="$dica (com Secure Boot ativo, o módulo precisa estar assinado/registrado via MOK)"
+      [ -z "$SMI" ] && msg="$msg (nvidia-smi なし)"
+      dica="ディストリビューションのパッケージマネージャーで NVIDIA ドライバーをインストール/修復して再起動すること"
+      grep -q '^nouveau ' /proc/modules 2>/dev/null && dica="オープンソースの nouveau ドライバーがロードされているが、CUDA には NVIDIA のドライバーが必要: $dica"
+      [ "$SECUREBOOT" = 1 ] && dica="$dica (Secure Boot が有効な場合、モジュールは署名済みか MOK で登録済みである必要がある)"
       achado FALTA gpu "$msg" "$dica"
     fi
-    if [ "$EH_WSL" = 1 ]; then achado INFO gpu "no WSL o driver é o do Windows — não instale driver NVIDIA Linux dentro do WSL"; fi
+    if [ "$EH_WSL" = 1 ]; then achado INFO gpu "WSL ではドライバーは Windows 側のもの — WSL 内に Linux 用 NVIDIA ドライバーをインストールしないこと"; fi
     nvccp=""; tem nvcc && nvccp=nvcc
     [ -z "$nvccp" ] && [ -x /usr/local/cuda/bin/nvcc ] && nvccp=/usr/local/cuda/bin/nvcc
     if [ -n "$nvccp" ]; then
-      kv "CUDA Toolkit no host" "$("$nvccp" --version 2>/dev/null | sed -n 's/.*release \([0-9.]*\).*/\1/p') (não é necessário para contêineres: basta o driver)"
+      kv "ホストの CUDA Toolkit" "$("$nvccp" --version 2>/dev/null | sed -n 's/.*release \([0-9.]*\).*/\1/p') (コンテナには不要: ドライバーだけで足りる)"
     fi
     if [ "$IS_DESKTOP" = 1 ]; then
       if [ "$EH_WSL" = 1 ]; then
-        achado INFO gpu "Docker Desktop com WSL 2: o suporte a GPU já vem embutido (não instale o NVIDIA Container Toolkit nesta distro); confirme com --testes"
+        achado INFO gpu "WSL 2 上の Docker Desktop: GPU サポートは組み込み済み (このディストリビューションに NVIDIA Container Toolkit をインストールしないこと)。--testes で確認する"
       else
-        achado ATENCAO gpu "Docker Desktop no Linux não dá acesso à GPU aos contêineres (só o Docker Desktop do Windows com WSL 2 dá)" "para usar a GPU, use o Docker Engine + NVIDIA Container Toolkit"
+        achado ATENCAO gpu "Linux 版 Docker Desktop はコンテナに GPU を渡さない (渡せるのは WSL 2 を使う Windows 版のみ)" "GPU を使うには Docker Engine + NVIDIA Container Toolkit を使うこと"
       fi
     else
       ctk=$(nvidia-ctk --version 2>/dev/null | head -n 1)
@@ -822,49 +831,49 @@ gpu_sec() {
       if [ -n "$ctk$cli$hook" ]; then
         if [ -n "$ctk" ]; then ver_tk="nvidia-ctk ${ctk#NVIDIA Container Toolkit CLI }"
         elif [ -n "$cli" ]; then ver_tk="nvidia-container-cli $cli"
-        else ver_tk="só o hook nvidia-container-runtime-hook"; fi
-        achado OK gpu "NVIDIA Container Toolkit instalado ($ver_tk)"
+        else ver_tk="フック nvidia-container-runtime-hook のみ"; fi
+        achado OK gpu "NVIDIA Container Toolkit インストール済み ($ver_tk)"
         if [ "$ENGINE" = 1 ]; then
           cdi=$(grep -l -i nvidia /etc/cdi/*.yaml /etc/cdi/*.json /var/run/cdi/*.yaml /var/run/cdi/*.json 2>/dev/null | head -n 1)
           case " $E_RUNTIMES " in
-            *" nvidia "*) achado OK gpu "runtime nvidia registrado no Docker" ;;
-            *) if [ -n "$cdi" ]; then achado OK gpu "especificação CDI da NVIDIA presente ($cdi)"
-               elif [ -n "$hook" ]; then achado ATENCAO gpu "o runtime nvidia não está registrado no Docker; o --gpus ainda pode funcionar pelo hook, mas o passo documentado não foi feito" "$cfg_cmd   (confirme com --testes)"
-               else achado FALTA gpu "toolkit instalado, mas não configurado no Docker" "$cfg_cmd"; fi ;;
+            *" nvidia "*) achado OK gpu "nvidia ランタイムが Docker に登録済み" ;;
+            *) if [ -n "$cdi" ]; then achado OK gpu "NVIDIA の CDI 仕様あり ($cdi)"
+               elif [ -n "$hook" ]; then achado ATENCAO gpu "nvidia ランタイムが Docker に未登録。--gpus はフック経由で動く可能性があるが、ドキュメント記載の手順は未実施" "$cfg_cmd   (--testes で確認)"
+               else achado FALTA gpu "Toolkit はインストール済みだが Docker に未設定" "$cfg_cmd"; fi ;;
           esac
         fi
         if [ "$ROOTLESS" = 1 ] && ! grep -Eq '^[[:space:]]*no-cgroups[[:space:]]*=[[:space:]]*true' /etc/nvidia-container-runtime/config.toml 2>/dev/null; then
-          achado ATENCAO gpu "Docker rootless + GPU exige configuração própria do toolkit (no-cgroups = true)" "sudo nvidia-ctk config --set nvidia-container-cli.no-cgroups --in-place  (seção 'Rootless mode' do guia do toolkit)"
+          achado ATENCAO gpu "rootless Docker + GPU には Toolkit 固有の設定 (no-cgroups = true) が必要" "sudo nvidia-ctk config --set nvidia-container-cli.no-cgroups --in-place  (Toolkit ガイドの 'Rootless mode' 節)"
         fi
       elif [ -n "$gq" ]; then
-        achado FALTA gpu "NVIDIA Container Toolkit ausente: os contêineres não enxergarão a GPU" "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html"
+        achado FALTA gpu "NVIDIA Container Toolkit がない: コンテナから GPU が見えない" "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html"
       fi
     fi
   fi
   if [ "$amd" = 1 ]; then
-    if [ -e /dev/kfd ]; then achado INFO gpu "GPU AMD com ROCm disponível (/dev/kfd): contêineres ROCm usam --device /dev/kfd --device /dev/dri"
-    else achado INFO gpu "GPU AMD detectada, sem /dev/kfd (driver ROCm não carregado)"; fi
+    if [ -e /dev/kfd ]; then achado INFO gpu "ROCm が使える AMD GPU (/dev/kfd): ROCm コンテナは --device /dev/kfd --device /dev/dri を使う"
+    else achado INFO gpu "AMD GPU を検出、/dev/kfd なし (ROCm ドライバー未ロード)"; fi
   fi
-  [ "$intel" = 1 ] && [ -d /dev/dri ] && kv "GPU Intel/integrada" "/dev/dri presente (vídeo/OpenVINO via --device /dev/dri)"
+  [ "$intel" = 1 ] && [ -d /dev/dri ] && kv "Intel/内蔵 GPU" "/dev/dri あり (--device /dev/dri で動画処理/OpenVINO)"
   return 0
 }
 
 # ----------------------------------------------------------------------------- 7
 rede_sec() {
-  sec "Rede e portas"
+  sec "ネットワークとポート"
   lst=$(printf '%s\n' "$PORTAS" | awk 'NF == 2 { print $2 }' | sort -n -u | tr '\n' ' ')
-  kv "Portas TCP em escuta" "${lst:-nenhuma visível}"
+  kv "待ち受け中の TCP ポート" "${lst:-見えるものはなし}"
   for par in 80:HTTP 443:HTTPS 3000:"Node/React/Grafana" 5000:"Flask/registry" 5173:Vite 7860:Gradio 8000:"FastAPI/Django/vLLM" \
-             8080:"HTTP alternativo" 8443:"HTTPS alternativo" 8501:Streamlit 8888:Jupyter 9000:"MinIO/Portainer" 11434:Ollama \
+             8080:"代替 HTTP" 8443:"代替 HTTPS" 8501:Streamlit 8888:Jupyter 9000:"MinIO/Portainer" 11434:Ollama \
              5432:PostgreSQL 3306:MySQL 6379:Redis 27017:MongoDB 6333:Qdrant; do
     pt=${par%%:*}; nm=${par#*:}
     case " $lst " in *" $pt "*)
-      quem="porta típica de $nm"
-      case " $DPORTAS " in *" $pt "*) quem="publicada por um contêiner Docker" ;; esac
-      kv "  $pt ocupada" "$quem" ;;
+      quem="$nm の典型的なポート"
+      case " $DPORTAS " in *" $pt "*) quem="Docker コンテナが公開" ;; esac
+      kv "  $pt 使用中" "$quem" ;;
     esac
   done
-  [ "$SO" = Linux ] && kv "Encaminhamento IPv4" "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)"
+  [ "$SO" = Linux ] && kv "IPv4 フォワーディング" "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)"
   tem iptables && kv "iptables" "$(iptables --version 2>/dev/null | head -n 1)"
   val=""
   for v in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy; do
@@ -872,30 +881,30 @@ rede_sec() {
     [ -n "$val" ] && kv "$v" "$(curto "$(mascarar "$val")")"
   done
   if [ "$SO" = Darwin ]; then
-    scutil --proxy 2>/dev/null | grep -Eq 'HTTPS?Enable : 1' && kv "Proxy do sistema (macOS)" "ativo (veja: scutil --proxy)"
+    scutil --proxy 2>/dev/null | grep -Eq 'HTTPS?Enable : 1' && kv "システムプロキシ (macOS)" "有効 (確認: scutil --proxy)"
   elif [ -r /etc/resolv.conf ]; then
     kv "DNS" "$(awk '/^nameserver/ { printf "%s ", $2 }' /etc/resolv.conf)"
   fi
   if [ "$SO" = Linux ] && [ "$ENGINE" = 1 ] && [ "$IS_DESKTOP" = 0 ]; then
     ids=$(docker network ls -q 2>/dev/null | tr '\n' ' ')
     if [ -n "$ids" ]; then
-      # shellcheck disable=SC2086  # lista de IDs: separação proposital
+      # shellcheck disable=SC2086  # ID のリスト: 分割は意図的
       subnets=$(docker network inspect --format '{{.Name}} {{.Driver}} {{range .IPAM.Config}}{{.Subnet}} {{end}}' $ids 2>/dev/null |
         awk '$2 != "macvlan" && $2 != "ipvlan" { for (i = 3; i <= NF; i++) if ($i ~ /^[0-9.]+\/[0-9]+$/) print $1, $i }')
-      [ -n "$subnets" ] && kv "Sub-redes Docker" "$(printf '%s\n' "$subnets" | awk '{ printf "%s%s=%s", (NR > 1 ? " · " : ""), $1, $2 }')"
+      [ -n "$subnets" ] && kv "Docker のサブネット" "$(printf '%s\n' "$subnets" | awk '{ printf "%s%s=%s", (NR > 1 ? " · " : ""), $1, $2 }')"
       rotas=$(rotas_ipv4)
       col=$(awk -v S="$(printf '%s' "$subnets" | tr '\n' ';')" -v R="$(printf '%s' "$rotas" | tr '\n' ';')" '
         function ip2n(s,   a) { split(s, a, "."); return ((a[1] * 256 + a[2]) * 256 + a[3]) * 256 + a[4] }
         function sobrepoe(c1, c2,   x, y, m, b, t) { split(c1, x, "/"); split(c2, y, "/")
           m = (x[2] + 0 < y[2] + 0) ? x[2] + 0 : y[2] + 0
-          b = 1; for (t = 0; t < 32 - m; t++) b *= 2    # sem "^": o awk do busybox pode não ter matemática
+          b = 1; for (t = 0; t < 32 - m; t++) b *= 2    # "^" は使わない: busybox の awk は数学関数を持たない場合がある
           return int(ip2n(x[1]) / b) == int(ip2n(y[1]) / b) }
         BEGIN { ns = split(S, s, ";"); nr = split(R, r, ";")
           for (i = 1; i <= ns; i++) { if (split(s[i], a, " ") < 2) continue
             for (j = 1; j <= nr; j++) { if (split(r[j], b, " ") < 2) continue
-              if (sobrepoe(a[2], b[1])) printf "%s%s (%s) × rota %s via %s", (o++ ? "; " : ""), a[1], a[2], b[1], b[2] } } }')
+              if (sobrepoe(a[2], b[1])) printf "%s%s (%s) × ルート %s (デバイス %s)", (o++ ? "; " : ""), a[1], a[2], b[1], b[2] } } }')
       if [ -n "$col" ]; then
-        achado ATENCAO rede "sub-rede Docker colide com uma rota do host: $col" "os contêineres não alcançarão esses destinos; defina \"default-address-pools\" no daemon.json com faixas livres e recrie as redes"
+        achado ATENCAO rede "Docker のサブネットがホストのルートと衝突: $col" "コンテナはこれらの宛先に到達できない。daemon.json の \"default-address-pools\" に空いているアドレス範囲を設定し、ネットワークを再作成すること"
       fi
     fi
   fi
@@ -903,31 +912,31 @@ rede_sec() {
     if tem curl; then
       code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 https://registry-1.docker.io/v2/ 2>/dev/null)
       case $code in
-        401|200) achado OK rede "Docker Hub acessível (HTTP $code)" ;;
-        *) achado ATENCAO rede "Docker Hub inacessível (código ${code:-nenhum})" "proxy ou firewall corporativo? configure o proxy do daemon (docs.docker.com/engine/daemon/proxy)" ;;
+        401|200) achado OK rede "Docker Hub に到達可能 (HTTP $code)" ;;
+        *) achado ATENCAO rede "Docker Hub に到達できない (コード ${code:-なし})" "企業のプロキシやファイアウォール? デーモンのプロキシを設定すること (docs.docker.com/engine/daemon/proxy)" ;;
       esac
     else
-      achado INFO rede "teste de rede pulado: curl ausente"
+      achado INFO rede "ネットワークテストをスキップ: curl がない"
     fi
   fi
 }
 
 # ----------------------------------------------------------------------------- 8
 ferramentas_sec() {
-  sec "Ferramentas úteis para os próximos passos (empacotamento)"
+  sec "次の工程 (パッケージング) に役立つツール"
   pres="" aus=""
   for t in git tar gzip xz zstd zip unzip sha256sum shasum curl wget python3 jq makeself rsync ssh scp; do
     if tem "$t"; then pres="$pres $t"; else aus="$aus $t"; fi
   done
-  kv "Presentes" "${pres# }"
-  kv "Ausentes" "${aus# }"
+  kv "あり" "${pres# }"
+  kv "なし" "${aus# }"
 }
 
 # ----------------------------------------------------------------------------- 9
 testes_sec() {
   [ "$TESTES" = 1 ] || return 0
-  sec "Testes funcionais (só imagens locais; nada é baixado)"
-  if [ "$ENGINE" = 0 ]; then achado INFO teste "pulados: o engine Docker não está acessível"; return 0; fi
+  sec "動作テスト (ローカルイメージのみ。何もダウンロードしない)"
+  if [ "$ENGINE" = 0 ]; then achado INFO teste "スキップ: Docker エンジンにアクセスできない"; return 0; fi
   imgs=$(docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -v '<none>')
   img=""
   for c in busybox alpine debian ubuntu; do
@@ -936,61 +945,61 @@ testes_sec() {
   done
   if [ -n "$img" ]; then
     if out=$(docker run --rm --pull never --network none --entrypoint sh "$img" -c 'echo ok' 2>&1); then
-      achado OK teste "contêiner descartável executou ($img)"
+      achado OK teste "使い捨てコンテナを実行できた ($img)"
     else
-      achado FALTA teste "falha ao executar um contêiner simples ($img): $(primeira "$out")"
+      achado FALTA teste "単純なコンテナの実行に失敗 ($img): $(primeira "$out")"
     fi
   else
-    achado INFO teste "sem imagem pequena local (busybox/alpine/debian/ubuntu) para o teste" "ex.: docker pull busybox  (e rode de novo com --testes)"
+    achado INFO teste "テスト用の小さなローカルイメージ (busybox/alpine/debian/ubuntu) がない" "例: docker pull busybox  (その後 --testes で再実行)"
   fi
   if [ "$NV" = 1 ]; then
     gimg=$IMG_GPU
     [ -z "$gimg" ] && gimg=$(printf '%s\n' "$imgs" | grep -Ei 'nvidia/cuda|pytorch|tensorflow|vllm|ollama|tritonserver|cuda' | head -n 1)
     [ -z "$gimg" ] && gimg=$(printf '%s\n' "$imgs" | grep -E '(^|/)(ubuntu|debian):' | head -n 1)
     if [ -z "$gimg" ]; then
-      achado INFO teste "sem imagem local adequada para testar a GPU" "use --imagem-gpu NOME (ex.: a imagem do seu backend), ou tenha ubuntu/debian local"
+      achado INFO teste "GPU テストに適したローカルイメージがない" "--imagem-gpu NAME (例: バックエンドのイメージ) を指定するか、ubuntu/debian をローカルに用意すること"
     elif ! docker image inspect "$gimg" >/dev/null 2>&1; then
-      achado INFO teste "a imagem $gimg não existe localmente (nada é baixado)" "confira o nome com: docker images"
+      achado INFO teste "イメージ $gimg はローカルに存在しない (何もダウンロードしない)" "名前を確認: docker images"
     elif out=$(docker run --rm --pull never --network none --gpus all --entrypoint nvidia-smi "$gimg" -L 2>&1); then
-      achado OK teste "a GPU aparece dentro do contêiner ($gimg): $(primeira "$out")"
+      achado OK teste "コンテナ内で GPU が見える ($gimg): $(primeira "$out")"
     else
-      achado FALTA teste "a GPU não chegou ao contêiner ($gimg): $(primeira "$out")" "confira driver, NVIDIA Container Toolkit e a configuração do runtime (itens de GPU acima)"
+      achado FALTA teste "GPU がコンテナに渡っていない ($gimg): $(primeira "$out")" "ドライバー、NVIDIA Container Toolkit、ランタイム設定を確認すること (上記の GPU 項目)"
     fi
   fi
 }
 
 # ----------------------------------------------------------------------------- 10
 resumo() {
-  sec "Resumo do terreno"
+  sec "環境のまとめ"
   n_ri=$(grep -c "^RISCO$TAB" "$RES"); n_fa=$(grep -c "^FALTA$TAB" "$RES")
   n_at=$(grep -c "^ATENCAO$TAB" "$RES"); n_ok=$(grep -c "^OK$TAB" "$RES")
-  printf '  %s risco(s) · %s falta(s) · %s atenção · %s OK\n' "$n_ri" "$n_fa" "$n_at" "$n_ok"
+  printf '  リスク %s 件 · 不足 %s 件 · 注意 %s 件 · OK %s 件\n' "$n_ri" "$n_fa" "$n_at" "$n_ok"
   for nvl in RISCO FALTA ATENCAO; do
     grep "^$nvl$TAB" "$RES" | while IFS="$TAB" read -r n area msg acao; do
-      case $n in RISCO) t="${C_RI}[RISCO]${C_0}" ;; FALTA) t="${C_FA}[FALTA]${C_0}" ;; *) t="${C_AT}[ATENÇÃO]${C_0}" ;; esac
-      printf '  %s (%s) %s\n' "$t" "$area" "$msg"
+      case $n in RISCO) t="${C_RI}[リスク]${C_0}" ;; FALTA) t="${C_FA}[不足]${C_0}" ;; *) t="${C_AT}[注意]${C_0}" ;; esac
+      printf '  %s (%s) %s\n' "$t" "$(area_ja "$area")" "$msg"
       [ -n "$acao" ] && printf '       → %s\n' "$acao"
     done
   done
-  printf '\n  %sDecisões que dependem de você%s\n' "$C_B" "$C_0"
+  printf '\n  %sあなたが決めるべきこと%s\n' "$C_B" "$C_0"
   if [ "$ROOTLESS" = 1 ]; then
-    printf '  · Rootless: já em uso.\n'
+    printf '  · rootless: すでに使用中。\n'
   elif [ "$IS_DESKTOP" = 1 ]; then
-    printf '  · Rootless: não se aplica ao Docker Desktop (o engine já fica isolado numa VM).\n'
+    printf '  · rootless: Docker Desktop には該当しない (エンジンはすでに VM 内で隔離されている)。\n'
   elif [ "$SO" = Linux ]; then
     nmemb=$(printf '%s' "$MEMBROS_DOCKER" | tr ',' '\n' | contar)
     if [ "${HUMANOS:-0}" -gt 1 ] || [ "${nmemb:-0}" -gt 1 ] || [ "$EXPOSTO" = 1 ]; then
-      printf '  · Rootless: RECOMENDADO aqui — %s conta(s) com login, %s no grupo docker%s.\n' "$HUMANOS" "${nmemb:-0}" "$([ "$EXPOSTO" = 1 ] && printf ', serviços publicados para a rede')"
+      printf '  · rootless: ここでは「推奨」 — ログイン可能なアカウント %s 個、docker グループ %s 人%s。\n' "$HUMANOS" "${nmemb:-0}" "$([ "$EXPOSTO" = 1 ] && printf '、ネットワークに公開されたサービスあり')"
     else
-      printf '  · Rootless: opcional — máquina de um só usuário e sem serviços publicados para a rede.\n'
+      printf '  · rootless: 任意 — 単一ユーザーのマシンで、ネットワークに公開されたサービスもない。\n'
     fi
-    printf '    Custos do rootless: portas < 1024 exigem ajuste e GPU exige configuração extra do toolkit.\n'
+    printf '    rootless のコスト: 1024 未満のポートには調整が、GPU には Toolkit の追加設定が必要。\n'
   fi
-  if [ "$NV" = 1 ]; then printf '  · GPU: há NVIDIA. O modelo precisa dela? Se sim, os itens de GPU acima precisam estar OK.\n'
-  else printf '  · GPU: nenhuma NVIDIA detectada — o modelo terá de rodar em CPU (ou em outra máquina).\n'; fi
-  printf '  · Acesso: o frontend será usado só nesta máquina (publicar em 127.0.0.1) ou pela rede (exige firewall/TLS)?\n'
-  [ "$IS_DESKTOP" = 1 ] && printf '  · Licença: Docker Desktop em empresa com 250+ funcionários ou US$ 10 mi+ de receita exige assinatura.\n'
-  printf '\n  %sAntes de compartilhar esta saída, revise-a: contém nome da máquina, usuário, portas, imagens e caminhos.%s\n' "$C_DIM" "$C_0"
+  if [ "$NV" = 1 ]; then printf '  · GPU: NVIDIA あり。モデルに GPU は必要か? 必要なら上記の GPU 項目がすべて OK である必要がある。\n'
+  else printf '  · GPU: NVIDIA は未検出 — モデルは CPU (または別のマシン) で動かすことになる。\n'; fi
+  printf '  · アクセス: フロントエンドはこのマシン内だけで使うか (127.0.0.1 で公開)、ネットワーク越しに使うか (ファイアウォール/TLS が必要)?\n'
+  [ "$IS_DESKTOP" = 1 ] && printf '  · ライセンス: 従業員 250 人以上または年間売上 1,000 万米ドル以上の企業で Docker Desktop を使うには有償サブスクリプションが必要。\n'
+  printf '\n  %sこの出力を共有する前に内容を確認すること: マシン名、ユーザー名、ポート、イメージ、パスが含まれる。%s\n' "$C_DIM" "$C_0"
 }
 
 main() {
@@ -1010,7 +1019,7 @@ main() {
 
 if [ -n "$SAIDA" ]; then
   main 2>&1 | tee "$SAIDA"
-  printf '\nRelatório gravado em: %s\n' "$SAIDA"
+  printf '\nレポートの保存先: %s\n' "$SAIDA"
 else
   main 2>&1
 fi
