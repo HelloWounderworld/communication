@@ -19,15 +19,18 @@
 #   --imagem-gpu, --gpu-image IMG   GPU テストに使うローカルイメージ (--testes を含意)
 #   --rede, --network               Docker Hub への到達性をテスト (外部接続を 1 回行う)
 #   --sem-cor, --no-color           色なしで出力
+#   --fatos, --facts FILE           収集したデータを KEY=VALUE 形式 (1 行に 1 キー) でも書き込む。
+#                                   他のスクリプト (例: requisitos.sh) が読むためのもの。画面のレポートは
+#                                   変わらない。読むときはパーサーを使い、決して "source" しないこと。
 #
 # 凡例: [OK] 充足 · [情報] 事実 · [注意] 用途次第
 #       [不足] 検出内容に対して欠けている · [リスク] セキュリティ上の問題
 # 終了コードは常に 0: 診断であって合否判定ではない。
 # =============================================================================
 set -u
-VERSAO_SCRIPT="1.0"
+VERSAO_SCRIPT="1.1"
 
-SAIDA="" TESTES=0 IMG_GPU="" REDE=0 COR=1
+SAIDA="" TESTES=0 IMG_GPU="" REDE=0 COR=1 FATOS="" FAT_TMP=""
 [ -t 1 ] || COR=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,6 +43,9 @@ while [ $# -gt 0 ]; do
       IMG_GPU=$2; TESTES=1; shift 2 ;;
     --rede|--network) REDE=1; shift ;;
     --sem-cor|--no-color) COR=0; shift ;;
+    --fatos|--facts)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "$1 にはファイル名が必要" >&2; exit 2; fi
+      FATOS=$2; shift 2 ;;
     -h|--help) awk 'NR > 2 && /^# =+$/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) echo "不明なオプション: $1 (--help を参照)" >&2; exit 2 ;;
   esac
@@ -58,8 +64,15 @@ else
 fi
 TAB=$(printf '\t')
 
-RES=$(mktemp "${TMPDIR:-/tmp}/varredura.XXXXXX") || exit 2
-trap 'rm -f "$RES"' EXIT
+if [ -n "$FATOS" ]; then
+  # 一時ファイルは書き込み先と同じディレクトリに作る: 最後の "mv" がアトミックになる (読み手が書きかけのファイルを見ない)
+  case $FATOS in */*) _fd=${FATOS%/*}; [ -n "$_fd" ] || _fd=/ ;; *) _fd=. ;; esac
+  if [ ! -d "$_fd" ] || ! FAT_TMP=$(mktemp "$_fd/.varredura-fatos.XXXXXX" 2>/dev/null); then
+    echo "$FATOS に書き込めない (ディレクトリは存在するか? 権限はあるか?)" >&2; exit 2
+  fi
+fi
+RES=$(mktemp "${TMPDIR:-/tmp}/varredura.XXXXXX") || { rm -f ${FAT_TMP:+"$FAT_TMP"}; exit 2; }
+trap 'rm -f "$RES" ${FAT_TMP:+"$FAT_TMP"}' EXIT
 trap 'exit 2' INT TERM
 
 # ----------------------------------------------------------------------------- ユーティリティ
@@ -174,7 +187,7 @@ if [ "$SO" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1
 USUARIO=$(id -un 2>/dev/null)
 UID_ATUAL=$(id -u 2>/dev/null)
 ENGINE=0 IS_DESKTOP=0 ROOTLESS=0 USERNS=0 EH_WSL=0 NV=0 INIT="" SECUREBOOT=0 EXPOSTO=0
-E_VER="" E_OS="" E_ROOT="" E_RUNTIMES="" E_SEC="" E_KERNEL="" DAEMON_JSON="" API_EVID="" PORTAS="" DPORTAS=""
+E_VER="" E_OS="" E_ROOT="" E_RUNTIMES="" E_SEC="" E_KERNEL="" E_ERRO="" DAEMON_JSON="" API_EVID="" PORTAS="" DPORTAS=""
 HUMANOS=0 MEMBROS_DOCKER=""
 
 # ----------------------------------------------------------------------------- 0
@@ -347,7 +360,7 @@ docker_sec() {
     [ -n "${DOCKER_HOST:-}" ] && kv "DOCKER_HOST" "$(mascarar "$DOCKER_HOST")"
     ctx=$(docker context show 2>/dev/null) && kv "有効なコンテキスト" "$ctx"
     out=$(docker version --format '{{.Server.Version}}' 2>&1); rc=$?
-    if [ "$rc" -eq 0 ] && [ -n "$out" ]; then ENGINE=1; else diagnostico_daemon "$out"; fi
+    if [ "$rc" -eq 0 ] && [ -n "$out" ]; then ENGINE=1; else E_ERRO=$out; diagnostico_daemon "$out"; fi
   fi
   if [ "$SO" = Darwin ] && [ -d /Applications/Docker.app ]; then
     ddv=$(defaults read /Applications/Docker.app/Contents/Info.plist CFBundleShortVersionString 2>/dev/null)
@@ -1002,6 +1015,174 @@ resumo() {
   printf '\n  %sこの出力を共有する前に内容を確認すること: マシン名、ユーザー名、ポート、イメージ、パスが含まれる。%s\n' "$C_DIM" "$C_0"
 }
 
+# ----------------------------------------------------------------------------- 11
+# --fatos: 上記のデータを KEY=VALUE で出力する (requisitos.sh 用)。レポートには何も表示しない。
+# 値は常に 1 行。リストは ";" 区切り、各項目のフィールドは "|" 区切り。
+# キーが重複したら最後のものが有効。データなし: 値は空 (「確認済み: いいえ」を意味する "0" とは別)。
+fato() { printf '%s=%s\n' "$1" "$(printf '%s' "$2" | tr '\t\n\r' '   ')" >> "$FAT_TMP"; }
+sn() { if "$@" >/dev/null 2>&1; then echo 1; else echo 0; fi; }    # sn コマンド… → 1 (成功) または 0
+juntar() { awk 'NF { printf "%s%s", (n++ ? ";" : ""), $0 } END { print "" }'; }
+
+fatos_emitir() {
+  printf '# varredura.sh %s — マシンのファクト。形式: KEY=VALUE。リストは ";"、フィールドは "|" で区切る。\n# このファイルを実行しないこと ("source" 禁止): パーサーで読むこと。\n' "$VERSAO_SCRIPT" > "$FAT_TMP"
+  fato FATOS_ESQUEMA varredura-fatos/1
+  fato GERADO_EM "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+  fato HOSTNAME "$(uname -n)"
+  fato SO "$SO"
+  fato ARCH "$ARCH"
+  fato ARCH_IMAGEM "$(norm_arch "$ARCH")"
+  fato USUARIO "$USUARIO"
+  fato UID "$UID_ATUAL"
+  fato INIT "$INIT"
+  fato WSL "$EH_WSL"
+  fato DENTRO_DE_CONTEINER "$(if [ -f /.dockerenv ] || [ -f /run/.containerenv ]; then echo 1; else echo 0; fi)"
+  # --- ホストのリソース (エンジンは別の値を見ていることがある: Docker Desktop は VM を使う)
+  if [ "$SO" = Linux ]; then
+    fato HOST_NCPU "$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
+    fato HOST_MEM_KB "${mt:-}"
+    fato HOST_MEM_DISP_KB "${ma:-}"
+    fato SHM_KB "${shm:-}"
+    case $ARCH in
+      x86_64|amd64)
+        fato X86_NIVEL "${nivel:+x86-64-v$nivel}"
+        case "${FLAGS:-}" in *" avx2 "*) fato AVX2 1 ;; *) fato AVX2 0 ;; esac
+        case "${FLAGS:-}" in *" avx512f "*) fato AVX512F 1 ;; *) fato AVX512F 0 ;; esac ;;
+    esac
+    fato BINFMT "$(for _b in /proc/sys/fs/binfmt_misc/qemu-* /proc/sys/fs/binfmt_misc/rosetta; do
+      [ -f "$_b" ] && head -n 1 "$_b" 2>/dev/null | grep -qx enabled && printf '%s\n' "${_b##*/}"; done | juntar)"
+  elif [ "$SO" = Darwin ]; then
+    fato HOST_NCPU "$(sysctl -n hw.ncpu 2>/dev/null)"
+    fato HOST_MEM_KB "$(sysctl -n hw.memsize 2>/dev/null | awk '{ printf "%d", $1 / 1024 }')"
+    if [ "$ARCH" = x86_64 ]; then case " ${feats:-} " in *" avx2 "*) fato AVX2 1 ;; *) fato AVX2 0 ;; esac; fi
+    if [ "$ARCH" = arm64 ]; then
+      fato ROSETTA "$(if [ -e /Library/Apple/usr/share/rosetta/rosetta ] || /usr/bin/pgrep -q oahd 2>/dev/null; then echo 1; else echo 0; fi)"
+    fi
+  fi
+  fato RAIZ_LIVRE_KB "$(df -Pk / 2>/dev/null | awk 'NR == 2 { print $4 }')"
+  # --- Docker
+  if tem docker; then fato DOCKER_CLI 1; else fato DOCKER_CLI 0; fi
+  fato DOCKER_CONTEXTO "${ctx:-}"
+  fato DOCKER_HOST_DEFINIDO "$(if [ -n "${DOCKER_HOST:-}" ]; then echo 1; else echo 0; fi)"
+  fato ENGINE "$ENGINE"
+  if ! tem docker; then fato ENGINE_DIAG sem-cli
+  elif [ "$ENGINE" = 0 ]; then
+    case $E_ERRO in
+      *"permission denied"*) fato ENGINE_DIAG permissao ;;
+      *connect*|*"daemon running"*|*"no such file"*|*refused*) fato ENGINE_DIAG parado ;;
+      *) fato ENGINE_DIAG erro ;;
+    esac
+    fato ENGINE_ERRO "$(primeira "$E_ERRO")"
+  else fato ENGINE_DIAG ok
+  fi
+  fato DESKTOP "$IS_DESKTOP"
+  fato ROOTLESS "$ROOTLESS"
+  fato USERNS "$USERNS"
+  if [ "$ENGINE" = 1 ]; then
+    fato ENGINE_VERSAO "$E_VER"
+    fato ENGINE_OS "$E_OS"
+    fato ENGINE_OSTYPE "$(g OSType)"
+    fato ENGINE_ARCH "$(g Architecture)"
+    fato ENGINE_KERNEL "$E_KERNEL"
+    fato ENGINE_NCPU "$(g NCPU)"
+    fato ENGINE_MEM_BYTES "$(g MemTotal)"
+    fato DOCKER_ROOT "$E_ROOT"
+    if [ "$IS_DESKTOP" = 0 ] && [ -e "$E_ROOT" ]; then
+      fato DOCKER_ROOT_LIVRE_KB "$(df -Pk "$E_ROOT" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+    fi
+    fato STORAGE_DRIVER "$(g Driver)"
+    case ${store:-} in containerd) fato IMAGE_STORE containerd ;; "") ;; *) fato IMAGE_STORE graphdriver ;; esac
+    fato CGROUP_VERSAO "${cgv:-}"
+    fato CGROUP_DRIVER "$(g CgroupDriver)"
+    fato RUNTIMES "$(printf '%s' "$E_RUNTIMES" | tr ' ' '\n' | juntar)"
+    fato RUNTIME_PADRAO "$(g DefaultRuntime)"
+    fato SEGURANCA_ENGINE "$(printf '%s' "$E_SEC" | tr ' ' '\n' | juntar)"
+    # この engine の kernel/cgroup が受け付けるコンテナ単位の制限 (委譲なしの rootless: false)
+    _lim=$(docker info --format '{{.MemoryLimit}}|{{.SwapLimit}}|{{.CPUCfsQuota}}|{{.CPUShares}}|{{.CPUSet}}|{{.PidsLimit}}' 2>/dev/null)
+    IFS='|' read -r _l1 _l2 _l3 _l4 _l5 _l6 <<EOF
+$_lim
+EOF
+    fato LIMITE_MEMORIA "${_l1:-}"; fato LIMITE_SWAP "${_l2:-}"; fato LIMITE_CPU_QUOTA "${_l3:-}"
+    fato LIMITE_CPU_SHARES "${_l4:-}"; fato LIMITE_CPUSET "${_l5:-}"; fato LIMITE_PIDS "${_l6:-}"
+    fato DAEMON_PROXY "$(if [ -n "$(g HttpProxy)$(g HttpsProxy)" ]; then echo 1; else echo 0; fi)"
+    fato DOCKER_AVISOS "$(printf '%s\n' "${avisos:-}" | sed 's/^WARNING: //' | juntar)"
+    # 実行中のコンテナが公開しているポート: IP|ホストのポート|プロトコル|プロジェクト|サービス|コンテナ
+    fato PORTAS_DOCKER "$(docker ps --format '{{.Ports}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Names}}' 2>/dev/null | awk -F'|' '
+      { n = split($1, p, ", ")
+        for (i = 1; i <= n; i++) { s = p[i]; k = index(s, "->"); if (k == 0) continue
+          h = substr(s, 1, k - 1); pr = substr(s, k + 2); sub(/^[^\/]*\//, "", pr)
+          if (!match(h, /:[0-9]+(-[0-9]+)?$/)) continue
+          ip = substr(h, 1, RSTART - 1); r = substr(h, RSTART + 1); a = r; b = r
+          if ((j = index(r, "-")) > 0) { a = substr(r, 1, j - 1); b = substr(r, j + 1) }
+          for (q = a + 0; q <= b + 0 && q - a < 1024; q++) {
+            key = ip "|" q "|" pr "|" $2 "|" $3 "|" $4; if (key in v) continue; v[key] = 1
+            printf "%s%s", (o++ ? ";" : ""), key } } }
+      END { print "" }')"
+    # このマシン上にコンテナがある compose プロジェクト: 名前|ディレクトリ|COMPOSE ファイル|実行中/合計
+    fato PROJETOS_COMPOSE "$(docker ps -a --format '{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}|{{.State}}' 2>/dev/null | awk -F'|' '
+      $1 != "" { k = $1 "|" $2 "|" $3; if (!(k in t)) ord[++n] = k; t[k]++; if ($4 == "running") r[k]++ }
+      END { for (i = 1; i <= n; i++) printf "%s%s|%d/%d", (i > 1 ? ";" : ""), ord[i], r[ord[i]], t[ord[i]]; print "" }')"
+    fato REDES_DOCKER "$(docker network ls --format '{{.Name}}' 2>/dev/null | juntar)"
+    fato VOLUMES_DOCKER "$(docker volume ls --format '{{.Name}}' 2>/dev/null | grep -Ev '^[0-9a-f]{64}$' | juntar)"
+    fato SUBREDES_DOCKER "$(printf '%s\n' "${subnets:-}" | awk 'NF == 2 { print $1 "|" $2 }' | juntar)"
+    fato SUBREDE_COLISAO "${col:-}"
+  fi
+  if [ -n "${cv:-}" ]; then fato COMPOSE_TIPO plugin; fato COMPOSE_VERSAO "$cv"
+  elif [ -n "${lv:-}" ]; then
+    if ver_ge "$lv" 2.0.0; then fato COMPOSE_TIPO standalone; else fato COMPOSE_TIPO v1; fi
+    fato COMPOSE_VERSAO "$lv"
+  else fato COMPOSE_TIPO ausente
+  fi
+  fato BUILDX_VERSAO "${bx:-}"
+  # --- ホストのネットワークとセキュリティ
+  fato PORTAS_ESCUTA "$(printf '%s\n' "$PORTAS" | awk 'NF == 2 { k = $1 "|" $2; if (!(k in v)) { v[k] = 1; print k } }' | juntar)"
+  if [ "$SO" = Linux ]; then
+    fato PORTA_NAO_PRIV_INICIO "$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>/dev/null)"
+    fato UFW "$(sn grep -q '^ENABLED=yes' /etc/ufw/ufw.conf)"
+    if tem systemctl; then fato FIREWALLD "$(if [ "$(systemctl is-active firewalld 2>/dev/null)" = active ]; then echo 1; else echo 0; fi)"; fi
+    fato SELINUX "${se:-}"
+    fato APPARMOR "$(if [ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ]; then echo 1; else echo 0; fi)"
+    fato NTP "${ntp:-}"
+    fato SECUREBOOT "$SECUREBOOT"
+    fato GRUPO_DOCKER "$(sn sh -c 'id -nG | tr " " "\n" | grep -qx docker')"
+  fi
+  # --- GPU
+  fato NV_GPU "$NV"
+  if [ "$NV" = 1 ]; then
+    fato NV_SMI "${SMI:-}"
+    fato NV_MODULO "$(sed -n 's/^NVRM version: *//p' /proc/driver/nvidia/version 2>/dev/null | head -n 1)"
+    if [ -n "${gq:-}" ]; then
+      fato NV_DRIVER_OK 1
+      fato NV_DRIVER "${drv:-}"
+      fato NV_CUDA_MAX "${cmax:-}"
+      fato NV_QTD "$(printf '%s\n' "$gq" | contar)"
+      # 番号|名前|メモリ_MiB|COMPUTE_CAPABILITY (cc が空 = 古いドライバーでクエリ非対応)
+      fato NV_LISTA "$(printf '%s\n' "$gq" | awk -F', ' 'NF >= 3 { m = $3; sub(/ *MiB$/, "", m); cc = (NF >= 4 && $4 ~ /^[0-9]+[.][0-9]+$/) ? $4 : ""
+        printf "%s%d|%s|%s|%s", (NR > 1 ? ";" : ""), NR - 1, $1, m, cc } END { print "" }')"
+      fato NV_CC_MIN "${ccmin:-}"
+    else
+      fato NV_DRIVER_OK 0
+      fato NV_ERRO "${smi_err:-}"
+    fi
+  fi
+  if [ "$SO" = Linux ]; then
+    fato NOUVEAU "$(sn grep -q '^nouveau ' /proc/modules)"
+    _ctk=$(nvidia-ctk --version 2>/dev/null | head -n 1); _cli=$(nvidia-container-cli --version 2>/dev/null | head -n 1)
+    if [ -n "$_ctk$_cli" ] || tem nvidia-container-runtime-hook; then fato NV_TOOLKIT 1; else fato NV_TOOLKIT 0; fi
+    fato NV_TOOLKIT_VERSAO "$(if [ -n "$_ctk" ]; then printf '%s' "${_ctk#NVIDIA Container Toolkit CLI version }"; else primeira "$_cli"; fi)"
+    fato NV_HOOK "$(sn tem nvidia-container-runtime-hook)"
+    case " $E_RUNTIMES " in *" nvidia "*) fato NV_RUNTIME 1 ;; *) fato NV_RUNTIME 0 ;; esac
+    fato NV_CDI "$(grep -l -i nvidia /etc/cdi/*.yaml /etc/cdi/*.json /var/run/cdi/*.yaml /var/run/cdi/*.json 2>/dev/null | juntar)"
+    fato NV_NO_CGROUPS "$(sn grep -Eq '^[[:space:]]*no-cgroups[[:space:]]*=[[:space:]]*true' /etc/nvidia-container-runtime/config.toml)"
+    fato NV_WSL "$(if [ "$EH_WSL" = 1 ] && [ -e /dev/dxg ]; then echo 1; else echo 0; fi)"
+    fato AMD_GPU "${amd:-0}"
+    fato AMD_KFD "$(if [ -e /dev/kfd ]; then echo 1; else echo 0; fi)"
+    fato INTEL_GPU "${intel:-0}"
+    fato DRI "$(if [ -d /dev/dri ]; then echo 1; else echo 0; fi)"
+  fi
+  fato FATOS_FIM 1    # 終端マーカー: これがなければ収集は中断されたとみなし、ファイルは書き込まない
+  return 0
+}
+
 main() {
   cabecalho
   so_sec
@@ -1015,6 +1196,7 @@ main() {
   ferramentas_sec
   testes_sec
   resumo
+  if [ -n "$FATOS" ]; then fatos_emitir 2>/dev/null; fi
 }
 
 if [ -n "$SAIDA" ]; then
@@ -1022,5 +1204,14 @@ if [ -n "$SAIDA" ]; then
   printf '\nレポートの保存先: %s\n' "$SAIDA"
 else
   main 2>&1
+fi
+if [ -n "$FATOS" ]; then
+  # main はサブシェル (パイプ) 内で動く: その外に残るのは一時ファイルだけ
+  if [ -s "$FAT_TMP" ] && grep -q '^FATOS_FIM=1$' "$FAT_TMP" && mv -f "$FAT_TMP" "$FATOS"; then
+    FAT_TMP=""
+    printf 'ファクトの保存先: %s\n' "$FATOS"
+  else
+    echo "ファクトを $FATOS に書き込めなかった" >&2; exit 2
+  fi
 fi
 exit 0
