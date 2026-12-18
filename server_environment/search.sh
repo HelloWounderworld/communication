@@ -12,7 +12,10 @@
 #                  番号か値を入力する。Enter だけなら既定値。端末がなければ既定値をそのまま使う。
 # 作るファイル (このディレクトリ。本人だけが読める 0600。Git に入れないこと):
 #   search.md      3 つのスクリプトの完全なレポート。実行のたびに置き換える
-#   server.env     次のスクリプトが読む変数 (NAME=値)。前回の選択が次回の既定値になる
+#   server.env     次のスクリプトが読む変数 (NAME=値)
+#
+# 既定値: ポートは毎回、空いているポートの 1 番目 (前回の値は使わない)。
+#         Ubuntu、CUDA フレーバー、CUDA バージョンは、前回の選択が次回の既定値になる。
 #
 # 約束: インストールもダウンロードもしない。インターネットに接続しない。sudo を使わない。
 #       確認できなかった項目は「なし」ではなく「未確認」と表示する。
@@ -21,7 +24,7 @@
 #             2 実行できない (root、書き込み不可、使用法の誤り) · 130 Ctrl+C
 # =============================================================================
 set -u
-VERSAO_SCRIPT="1.0"
+VERSAO_SCRIPT="1.1"
 
 # ----------------------------------------------------------------------------- 設定 (編集してよい)
 # nvidia/cuda イメージの候補。1 行 = 「CUDA のバージョン  そのイメージがある Ubuntu...」
@@ -49,9 +52,11 @@ CUDA_LISTA='
 '
 CUDA_FLAVORS="runtime base devel"      # 先頭が推奨値
 UBUNTU_LTS="24.04 26.04 22.04"         # サーバーが Ubuntu でない場合の提案 (優先順)
-BASE_UI_DEV=5173                       # ここから順に、空いているポートを 3 つ探す
-BASE_UI_PROD=8080
-BASE_API=8000
+BASE_UI_DEV=10000                      # ここから順に、空いているポートを 3 つ探す (変数ごとに別の範囲)
+BASE_UI_PROD=11000
+BASE_API=12000
+EFEMERA_INI=32768                      # Linux が外向き接続に一時的に使う範囲。提案も入力も受け付けない
+EFEMERA_FIM=60999
 
 # ----------------------------------------------------------------------------- 実行条件
 erro() { printf 'search.sh: %s\n' "$1" >&2; exit 2; }
@@ -418,29 +423,26 @@ validar_cuda() {
 
 porta_valida() { case $1 in ''|0*|*[!0-9]*|??????*) return 1 ;; esac; [ "$1" -le 65535 ]; }
 quem_usa() { awk -F'\t' -v p="$1" '$1 == p { if (!(p in v) || $2 != "") q = $2; v[p] = 1 } END { if (p in v) print (q != "" ? q : "ホストのプロセス") }' "$T/portas"; }
-# candidatas 開始ポート "除外..." → 空いているポートを 3 つ
+efemera() { [ "$1" -ge "$EFEMERA_INI" ] && [ "$1" -le "$EFEMERA_FIM" ]; }
+# candidatas 開始ポート "除外..." → 空いているポートを 3 つ (一時ポートの範囲は飛ばす)
 candidatas() {
-  awk -F'\t' -v b="$1" -v ex=" $2 " '{ u[$1] = 1 }
-    END { for (p = b; p <= 65535 && n < 3; p++) if (!(p in u) && index(ex, " " p " ") == 0) printf "%s%s", (n++ ? " " : ""), p }' "$T/portas"
+  awk -F'\t' -v b="$1" -v ex=" $2 " -v ei="$EFEMERA_INI" -v ef="$EFEMERA_FIM" '{ u[$1] = 1 }
+    END { for (p = b; p <= 65535 && n < 3; p++) {
+            if (p >= ei && p <= ef) { p = ef; continue }
+            if (!(p in u) && index(ex, " " p " ") == 0) printf "%s%s", (n++ ? " " : ""), p } }' "$T/portas"
 }
-# perguntar_porta 変数名 "見出し" 開始ポート → R に選んだポート、CAND に空き候補
+# perguntar_porta "見出し" 開始ポート → R に選んだポート、CAND に空き候補
+# 既定値は常に候補の 1 番目 (空いているポート)。前回の値は使わない
 perguntar_porta() {
-  _prev=$(anterior "$1"); _nota=""
-  porta_valida "$_prev" || _prev=""
-  if [ -n "$_prev" ] && em "$_prev" "$ESCOLHIDAS"; then nota "前回の値 $_prev は、今回ほかの項目で選択済み"; _prev=""; fi
-  _outras=""   # ほかの変数の前回の値は候補に出さない (Enter だけで進めたときに重複しない)
-  for _o in UI_PORT_DEV UI_PORT_PROD API_PORT; do [ "$_o" = "$1" ] || _outras="$_outras $(anterior "$_o")"; done
-  CAND=$(candidatas "$3" "$ESCOLHIDAS $_outras")
+  CAND=$(candidatas "$2" "$ESCOLHIDAS")
+  [ -n "$CAND" ] || erro "ポート $2 以降に空いているポートが見つからない"
   _def=${CAND%% *}
-  if [ -n "$_prev" ]; then
-    _def=$_prev; _nota="前回の値"; _uso=$(quem_usa "$_prev")
-    if [ -n "$_uso" ]; then _nota="前回の値、使用中: $_uso"; fi
-  fi
   while :; do
-    perguntar "$2: $(numerar "$CAND")" "$CAND" "$_def" "$_nota"
+    perguntar "$1: $(numerar "$CAND")" "$CAND" "$_def"
     [ "$R" != "$_def" ] || break
     # "4" などの打ち間違いをポート番号として受け取らないよう、直接入力は 1024 以上と 80 / 443 に限る
     if ! porta_valida "$R" || { [ "$R" -lt 1024 ] && ! em "$R" "80 443"; }; then recusar "一覧の番号か、ポート番号 (1024-65535、80、443) を入力すること"; continue; fi
+    if efemera "$R"; then recusar "$EFEMERA_INI-$EFEMERA_FIM は Linux が一時的に使う範囲なので選べない"; continue; fi
     if em "$R" "$ESCOLHIDAS"; then recusar "ポート $R はほかの項目で選択済み"; continue; fi
     _uso=$(quem_usa "$R")
     if [ -n "$_uso" ]; then recusar "ポート $R は使用中 ($_uso)"; continue; fi
@@ -531,10 +533,10 @@ fi
 ESCOLHIDAS=""
 NOTA_PORTA=""; [ "$FATOS_OK" = 1 ] || NOTA_PORTA=" (空き状況は未確認)"
 titulo "UI ポート: フロントエンド$NOTA_PORTA"
-perguntar_porta UI_PORT_DEV 開発 "$BASE_UI_DEV"; V_UI_DEV=$R C_UI_DEV=$CAND
-perguntar_porta UI_PORT_PROD 本番 "$BASE_UI_PROD"; V_UI_PROD=$R C_UI_PROD=$CAND
+perguntar_porta 開発 "$BASE_UI_DEV"; V_UI_DEV=$R C_UI_DEV=$CAND
+perguntar_porta 本番 "$BASE_UI_PROD"; V_UI_PROD=$R C_UI_PROD=$CAND
 titulo "API ポート: バックエンド$NOTA_PORTA"
-perguntar_porta API_PORT 本番 "$BASE_API"; V_API=$R C_API=$CAND
+perguntar_porta 本番 "$BASE_API"; V_API=$R C_API=$CAND
 
 # ----------------------------------------------------------------------------- 5. ファイルの作成
 # 安全な文字だけならそのまま、それ以外は単一引用符で囲む (ドメインユーザー "DOM\leo" など)
@@ -557,8 +559,8 @@ gerar_env() {
   var HOST_GID "$U_GID"
   if [ "$IP_ESTIMADO" = 1 ]; then printf '# 推定 (%s): このサーバーの主な IP アドレス\n' "$IP_MOTIVO"; else printf '# SSH 接続が届いたサーバー側の IP アドレス\n'; fi
   var SERVER_IP "$IP"
-  if [ "$FATOS_OK" = 1 ]; then printf '\n# TCP ポート (次回の既定値になる)。空きは作成時点のもの。ファイアウォールの許可は未確認\n'
-  else printf '\n# TCP ポート (次回の既定値になる)。空き状況は未確認\n'; fi
+  if [ "$FATOS_OK" = 1 ]; then printf '\n# TCP ポート。毎回、空いているポートの 1 番目が既定値。空きは作成時点のもの。ファイアウォールの許可は未確認\n'
+  else printf '\n# TCP ポート。空き状況は未確認\n'; fi
   printf '# 候補: %s\n' "$C_UI_DEV"; var UI_PORT_DEV "$V_UI_DEV"
   printf '# 候補: %s\n' "$C_UI_PROD"; var UI_PORT_PROD "$V_UI_PROD"
   printf '# 候補: %s\n' "$C_API"; var API_PORT "$V_API"
