@@ -28,7 +28,7 @@ FIM
 erro() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
 passo() { printf '==> %s\n' "$*"; }
 
-SERVICO="" PYTHON="" PROJETO="." CA="" REQUISITOS="" MODO=triar
+SERVICO="" PYTHON="" PROJETO="." CA="" REQUISITOS="" MODO=triar SUGESTAO_VELHA=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --servico|--python|--projeto|--ca|--requisitos)
@@ -89,8 +89,10 @@ if [ "$MODO" = gerar ]; then
   [ -f requirements.in ] || erro "falta o requirements.in. Revise a sugestao e rode: cp triagem-deptry/requirements.in.sugerido requirements.in"
   rm -f "${SAIDA:?}/requirements.novo.txt" "${SAIDA:?}/bloqueio.txt"
 elif [ "$MODO" = imports ] && [ -f "$SAIDA/$MARCA" ]; then
-  # Mantem a triagem anterior; so os arquivos de imports sao refeitos.
-  rm -f "${SAIDA:?}/imports-mapa.txt" "${SAIDA:?}/imports-a-revisar.txt"
+  # A sugestao e o relatorio da triagem anterior nao valem mais: o codigo mudou desde entao.
+  if [ -f "$SAIDA/requirements.in.sugerido" ]; then SUGESTAO_VELHA=1; fi
+  rm -f "${SAIDA:?}/imports-mapa.txt" "${SAIDA:?}/imports-a-revisar.txt" "${SAIDA:?}/requirements.in.sugerido" \
+    "${SAIDA:?}/triagem.txt" "${SAIDA:?}/deptry-antes.txt" "${SAIDA:?}/requirements.novo.txt"
 elif [ -e "$SAIDA" ]; then
   # So apaga a pasta se ela tiver sido criada por este script.
   [ -f "$SAIDA/$MARCA" ] || erro "$SAIDA ja existe e nao foi criada por este script. Renomeie-a."
@@ -133,6 +135,7 @@ So le arquivos: nao instala, nao remove e nao altera nada.
 Nao depende de nomes fixos: le os suspeitos da saida do deptry e descobre
 os nomes de import, os comandos e os extras nos metadados instalados.
 """
+import ast
 import glob
 import json
 import os
@@ -298,6 +301,16 @@ def mostra(caminho, linha):
     return linha[:110]
 
 
+def linhas_de_texto_solto(texto):
+    """Linhas de docstrings e de codigo 'comentado' com aspas triplas: nao sao uso."""
+    try:
+        arvore = ast.parse(texto)
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+    return {i for no in ast.walk(arvore) if isinstance(no, ast.Expr) and isinstance(no.value, ast.Constant) and isinstance(no.value.value, str)
+            for i in range(no.lineno, no.end_lineno + 1)}
+
+
 def ocorrencias(termos, textos):
     padrao = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(t) for t in sorted(termos, key=len, reverse=True)) + r")(?![\w-])", re.I)
     forte, fraca = [], []
@@ -305,11 +318,12 @@ def ocorrencias(termos, textos):
         if not padrao.search(texto):
             continue
         documento = os.path.splitext(caminho)[1].lower() in DOCUMENTACAO
+        soltas = linhas_de_texto_solto(texto) if caminho.endswith(".py") else set()
         for n, linha in enumerate(texto.splitlines(), 1):
             m = padrao.search(linha)
             if m:
                 comentario = "#" in linha[:m.start()] and not caminho.endswith((".html", ".json", ".ipynb"))
-                (fraca if comentario or documento else forte).append(f"{caminho}:{n}: {mostra(caminho, linha)}")
+                (fraca if comentario or documento or n in soltas else forte).append(f"{caminho}:{n}: {mostra(caminho, linha)}")
     return forte, fraca
 
 
@@ -1335,7 +1349,8 @@ if [ "$MODO" = imports ]; then
   head -n 120 "$SAIDA/imports-a-revisar.txt"
   if [ "$(wc -l < "$SAIDA/imports-a-revisar.txt")" -gt 120 ]; then printf '... a lista continua no arquivo\n'; fi
   printf '\nTarefas:       %s\nMapa completo: %s\n' "$SAIDA/imports-a-revisar.txt" "$SAIDA/imports-mapa.txt"
-  if grep -q '^Nenhum import sem uso pendente' "$SAIDA/imports-a-revisar.txt"; then printf 'Proximo passo: rode este script de novo, sem --imports, para a triagem.\n'
+  if [ -n "$SUGESTAO_VELHA" ]; then printf 'A sugestao de requirements.in anterior foi apagada, porque era de antes desta limpeza.\n'; fi
+  if grep -q '^Nenhum import sem uso pendente' "$SAIDA/imports-a-revisar.txt"; then printf 'Proximo passo: rode este script de novo, SEM --imports. So entao sai a nova sugestao de requirements.in.\n'
   else printf 'Nada foi alterado. Resolva a lista, teste o sistema e rode de novo com --imports.\n'; fi
   exit 0
 fi
