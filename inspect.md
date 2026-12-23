@@ -1,62 +1,97 @@
-Você já comentou os imports, então parte daqui. Troque `NOME` pelo nome do seu serviço.
+Aqui está inteiro, do zero ao fim. Troque `NOME` pelo nome do seu serviço.
 
-**Antes:** substitua o script pela última versão que mandei. Se você já aplicou um `requirements.txt` novo, volte ao original primeiro.
+# Preparação
 
-## 1. Confirme que os imports estão limpos
+**1. Coloque a última versão do script na pasta do `docker-compose.yml`:**
 ```bash
+cd /caminho/do/projeto
 chmod +x triagem_deptry.sh
+docker compose config --services     # mostra o NOME
+```
+
+**2. Guarde o ponto de retorno,** com o `requirements.txt` original:
+```bash
+git add -A && git commit -m "antes da limpeza"
+cp requirements.txt requirements.original.txt
+```
+
+**3. Rode o sistema como sempre** e guarde o resultado e o tempo. É a referência dos testes.
+
+# Limpeza 1: imports
+
+**4. Mapeie os imports:**
+```bash
 ./triagem_deptry.sh --servico NOME --imports
 ```
-✅ Siga quando aparecer `Nenhum import sem uso pendente`.
+A lista fica em `triagem-deptry/imports-a-revisar.txt`.
 
-## 2. Teste 1: só o código mudou
+**5. Comente os que não são usados:**
+
+| Caso | Como fazer |
+|---|---|
+| Linha inteira sem uso | `# import tqdm` |
+| Só uma parte sem uso | `from requests import get, post` vira `from requests import get` |
+| Único comando do bloco | `pass  # import json` |
+| Quer manter de propósito | `import x  # noqa: F401  # motivo` |
+
+Os do grupo "confira antes" podem estar em uso: leia o motivo antes de comentar.
+
+**6. Repita o passo 4** até aparecer `Nenhum import sem uso pendente`.
+
+**7. Teste 1:**
 ```bash
 docker compose up -d --build --force-recreate NOME
 ```
-✅ O sistema funciona como antes? Faça um commit. Se bugou, a causa é algum import que você comentou.
+Compare com a referência. Se passou, apague os imports comentados e faça um commit. Se bugou, a causa é um import que você comentou.
 
-## 3. Rode a triagem
+# Limpeza 2: bibliotecas
+
+**8. Rode a triagem e copie a sugestão:**
 ```bash
 ./triagem_deptry.sh --servico NOME
 cp triagem-deptry/requirements.in.sugerido requirements.in
 ```
-**Não pule o `cp`**, senão você usa a lista antiga.
 
-## 4. Revise o `requirements.in`
-Olhe só os grupos 3 e 4, que já vêm comentados. **Tire o `#` apenas do que você sabe que usa.** Se não reconhecer nada ali, não mexa.
+**9. Revise o `requirements.in`.** Nos grupos 3 e 4, tire o `#` só do que você sabe que usa. Se não reconhecer nada, não mexa.
 
-## 5. Gere a lista final
+**10. Gere a lista final:**
 ```bash
 ./triagem_deptry.sh --servico NOME --gerar
 ```
-✅ Confira a linha `Saem:`. Se estranhar algo que ficou, veja o motivo:
+Confira a linha `Saem:`. Para saber por que uma biblioteca ficou:
 ```bash
-grep '^NOME_DA_BIBLIOTECA' triagem-deptry/por-que-ficou.txt
+grep '^BIBLIOTECA' triagem-deptry/por-que-ficou.txt
 ```
-Se aparecer `BLOQUEADO`, o script mostra qual arquivo ainda importa a biblioteca.
+Se aparecer `BLOQUEADO`, siga o que a tela indica e repita este passo.
 
-## 6. Teste 2: só as bibliotecas mudaram
+**11. Aplique e reconstrua:**
 ```bash
-cp requirements.txt requirements.original.txt
 cp triagem-deptry/requirements.novo.txt requirements.txt
 docker compose build --no-cache NOME
 docker compose up -d --force-recreate NOME
 ```
-✅ Compare o **resultado** e o **tempo** com os de antes, não só se deu erro. Como você usa GPU, confira também se ela continua ativa (se usar PyTorch):
+
+**12. Teste 2.** Compare o resultado e o tempo com a referência. Se usa PyTorch, confira a GPU, que deve dar `True`:
 ```bash
 docker compose exec NOME python -c "import torch; print(torch.cuda.is_available())"
 ```
-Tem que dar `True`.
 
-## 7. Feche
-Se passou, faça o commit do `requirements.in` e do `requirements.txt`, e apague o `requirements.original.txt`.
+**13. Se passou, feche:**
+```bash
+rm requirements.original.txt
+git add requirements.in requirements.txt
+git commit -m "limpeza das bibliotecas"
+```
 
-**Se bugou:**
+# Se bugar no teste 2
+
+**14. Volte ao que funcionava:**
 ```bash
 cp requirements.original.txt requirements.txt
 docker compose build NOME
 docker compose up -d --force-recreate NOME
 ```
-Depois, tire o `#` da biblioteca que o erro cita no `requirements.in` e repita os passos 5 e 6. Se ela não estiver lá, acrescente-a.
 
-Comece pelos passos 1 e 2 e me diga se o teste 1 passou. No passo 5, cole aqui a linha `Saem:` antes de aplicar, e eu olho com você se há algo arriscado nela.
+**15. Devolva a biblioteca que faltou.** No `requirements.in`, tire o `#` da que o erro cita, ou acrescente-a se não estiver lá. Se o erro não citar nenhuma, devolva as da linha `Saem:` e tire uma por vez. Depois, repita do passo 10 ao 12.
+
+Quando chegar ao passo 10, cole aqui a linha `Saem:` antes de aplicar. Eu confiro com você se há algo arriscado nela.
