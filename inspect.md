@@ -1,61 +1,63 @@
-Dá, e você tem razão: isso é trabalho para o script, não para você. Vou fazê-lo gerar o `requirements.in` pronto, com as certas ativas, as duvidosas separadas e as sobras comentadas, e testar se a sugestão funciona sem nenhuma edição.
+Faz sentido nos dois pontos. Antes de mudar o script, vou confirmar na documentação da NVIDIA e do PyTorch como as três camadas de CUDA se dividem, e montar um ambiente com as bibliotecas de GPU de verdade.
 
-Dois artefatos do meu ensaio (arquivo antigo em `/tmp` e Python errado). Repito com nomes novos e o Python certo.
+O arquivo tem um trecho (`travas`) que não reconheço da versão que te entreguei. Antes de mexer, vou comparar com ela.
 
-Passou nos três casos sem nenhuma edição. Uma última regressão com a versão final: Python 3.8, 3.9 e o NetBox.
+O disco do meu espaço encheu com as imagens dos ensaios anteriores. Vou apagar só as que eu mesmo criei e repetir; nada daquela saída vale como teste.
 
-**Dá sim, e você não precisa mais montar essa lista à mão.** Atualizei o `triagem_deptry.sh`: ele agora gera o `requirements.in` pronto. Baixe esta versão e substitua a anterior.
+Sim para os dois: o `triagem_deptry.sh` novo trava as versões no `requirements.in` e analisa GPU/CUDA. Baixe-o e substitua o anterior.
 
-## O que sugiro manter
-O arquivo sugerido já vem separado assim:
+## 1. Versões
+Agora cada linha sai com a versão, por exemplo `pandas==3.1.2`. Vale a versão **instalada hoje**, que é a que comprovadamente funciona. Se o `requirements.txt` pedia outra, o script avisa na própria linha.
 
-| Grupo | Como vem | O que você faz |
-|---|---|---|
-| **1. Importadas no código** | Ativas | Nada |
-| **2. Citadas no projeto** (código, Docker, configuração) | Ativas, com o local da citação | Nada, ou uma olhada rápida |
-| **3. Só opcionais de outra** | Ativas, por segurança | **Ponha `#` nas que você sabe que não usa** |
-| **4. Sem indício** | Comentadas com `#` | **Tire o `#` das que quiser manter** |
+A lista final é montada com o Python do próprio container, então não entra versão incompatível com ele.
 
-Você só revisa os grupos 3 e 4. As dependências indiretas ficam de fora, porque voltam sozinhas quando necessário.
+## 2. A imagem CUDA no Dockerfile já basta?
+**Não.** Há três camadas, e a imagem só cuida de uma:
 
-Um trecho real do arquivo gerado:
+| Camada | Onde fica |
+|---|---|
+| Driver NVIDIA | No servidor, fora do container |
+| CUDA da imagem | No `Dockerfile` |
+| CUDA das bibliotecas Python | No `requirements.txt` |
+
+O PyTorch instalado via pip traz o próprio CUDA e ignora o da imagem, que só entra ao compilar extensões. Outras, como o `cupy`, podem depender do CUDA da imagem.
+
+Num ensaio com um `torch` simulado na imagem (CUDA 12.8), instalar o `accelerate` o trocou em silêncio pelo do PyPI (CUDA 13.2). Por isso, **mantenha as bibliotecas de GPU no `requirements.txt`, com versão**.
+
+**Separar arquivos?** Separe por finalidade, não por CUDA:
+- **`requirements.txt`:** tudo que o sistema usa, incluindo GPU.
+- **`requirements-dev.txt`:** pytest, jupyter, linters.
+- **Um arquivo só de GPU:** apenas se o sistema também rodar em máquinas sem GPU.
+
+## 3. O que o script verifica
+Ele não carrega nenhum modelo. Exemplo da saída:
 ```text
-# --- 2. CITADAS NO PROJETO: ficam
-sqlparse  # citada em app/main.py:28
-
-# --- 3. SO OPCIONAIS DE OUTRA: ficam por seguranca. Ponha # nas que voce sabe que nao usa
-lxml      # opcional de beautifulsoup4, pandas
-
-# --- 4. SEM INDICIO: fora. Tire o # das que quiser manter
-# rich
+=== GPU / CUDA ===
+  driver NVIDIA visto pelo container: 550.54.15, aceita ate CUDA 12.4
+  CUDA instalado na imagem: 12.4.1
+    torch==2.14.1  [CUDA 13.0]
+  ATENCAO: torch usa CUDA 13, que pede driver 580 ou mais novo
 ```
-Na dúvida no grupo 3, **mantenha**. É ali que ficam as bibliotecas que mudam a saída ou a velocidade sem dar erro.
+- **Conserva** as bibliotecas de GPU, mesmo sem `import`, num grupo próprio.
+- **Preserva** variantes como `+cu121` e acrescenta o índice do PyTorch se faltar.
+- **Avisa** sobre driver antigo, mistura de versões de CUDA ou biblioteca de GPU saindo da lista.
+- **Não declara** o `torch` próprio das imagens da NVIDIA, que não existe em índice nenhum.
 
-## Novo passo a passo
-Isto substitui os passos 7 e 8. Faça antes a cópia de segurança do passo 5.
+**Uma diferença do que você pediu:** se a GPU não aparecer, ele avisa, mas mantém as bibliotecas. Pode ser só o compose que não repassa a GPU ao container.
 
+## Como usar
+Rode no servidor que tem a GPU. Seu `requirements.in` atual não tem versões, então refaça:
 ```bash
-# 1. Gera a sugestão
 ./triagem_deptry.sh --servico NOME_DO_SERVICO
-
-# 2. Copie e revise os grupos 3 e 4
-cp triagem-deptry/requirements.in.sugerido requirements.in
-nano requirements.in
-
-# 3. Monta a lista final e mostra o que sai
+cp triagem-deptry/requirements.in.sugerido requirements.in   # revise os grupos 3 e 4
 ./triagem_deptry.sh --servico NOME_DO_SERVICO --gerar
-
-# 4. Se concordar com o que sai, aplique
-cp triagem-deptry/requirements.novo.txt requirements.txt
 ```
-O script nunca altera o seu `requirements.txt`; só o último comando faz isso. Depois, reconstrua e teste como no passo 9.
-
-Se o seu arquivo original tiver outro nome ou estiver em outra pasta, acrescente `--requisitos pasta/arquivo.txt`.
+- **Não apague um `import torch` só porque parece morto:** ele pode estar ali para carregar o CUDA.
+- **Se o `Dockerfile` instala o `torch` numa linha separada,** deixe-o em um lugar só.
+- **Depois de reconstruir,** rode o primeiro comando de novo: a seção GPU deve ficar igual.
 
 ## O que testei
-- **Sugestão aceita sem nenhuma edição:** 35 → 23 pacotes no Ubuntu 22.04 e 33 → 21 no 24.04, com as mesmas versões e a mesma saída. Foi no meu projeto pequeno, não no seu.
-- **NetBox, um projeto real:** das 45 bibliotecas originais, só uma ficou comentada.
+- **Testado:** `torch`, `onnxruntime-gpu`, `cupy` e `bitsandbytes` reais. As 23 bibliotecas de GPU ficaram com as versões exatas.
+- **Não testado:** uma GPU de verdade. Aqui não há, então simulei o driver. O índice do PyTorch também é bloqueado aqui, e usei um local que o imita.
 
-**Uma correção:** o comando do antigo passo 8 falharia se o seu `requirements.txt` usasse o índice extra do PyTorch/CUDA. O `--gerar` já trata disso; testei com um índice simulado, não com o do PyTorch.
-
-A sugestão reduz o seu trabalho, mas **não substitui o teste final**. Rode os comandos 1 a 3 e cole aqui os grupos 3 e 4 com a linha `Saem:`. Eu te digo quais eu manteria antes de você aplicar.
+Cole aqui a seção `GPU / CUDA` do seu `triagem.txt`. É a parte que só o seu servidor pode confirmar.

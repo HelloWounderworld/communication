@@ -98,9 +98,10 @@ if [ -n "$CA" ]; then cp "$CA" "$INTERNO/ca.crt"; fi
 cat > "$INTERNO/lista.py" <<'FIM_LISTA'
 """Imprime nome==versao de cada pacote do ambiente (nao depende do pip)."""
 import json
+import sys
 from importlib import metadata
 
-FORA = {"pip", "setuptools", "wheel", "distribute"}
+FORA = {"pip", "distribute"} if "--tudo" in sys.argv else {"pip", "setuptools", "wheel", "distribute"}
 vistos = {}
 for d in metadata.distributions():
     nome = d.metadata["Name"]
@@ -125,8 +126,12 @@ So le arquivos: nao instala, nao remove e nao altera nada.
 Nao depende de nomes fixos: le os suspeitos da saida do deptry e descobre
 os nomes de import, os comandos e os extras nos metadados instalados.
 """
+import glob
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from importlib import metadata
 
@@ -213,22 +218,44 @@ def nomes_de_import(dist):
 
 def relacoes(dists):
     """Quem exige e quem usa como opcional, ja avaliando Python e plataforma."""
+    pedidos = {}
+    for pai, d in dists.items():
+        pedidos[pai] = []
+        for linha in d.requires or []:
+            try:
+                pedidos[pai].append(Requirement(linha))
+            except InvalidRequirement:
+                continue
+
+    def vale(r, extra):
+        return r.marker is None or r.marker.evaluate({"extra": extra})
+
+    # Extras pedidos por outra dependencia contam como exigencia. Ex.: o torch pede
+    # cuda-toolkit[cublas], e por isso exige nvidia-cublas.
+    ativos = {n: {""} for n in dists}
+    fila = list(dists)
+    while fila:
+        pai = fila.pop()
+        for r in pedidos[pai]:
+            filho = normaliza(r.name)
+            if filho in dists and r.extras and any(vale(r, e) for e in ativos[pai]):
+                novos = set(r.extras) - ativos[filho]
+                if novos:
+                    ativos[filho] |= novos
+                    fila.append(filho)
+
     exige, opcional = {}, {}
     for pai, d in dists.items():
         extras = d.metadata.get_all("Provides-Extra") or []
-        for linha in d.requires or []:
-            try:
-                r = Requirement(linha)
-            except InvalidRequirement:
-                continue
+        for r in pedidos[pai]:
             filho = normaliza(r.name)
             if filho == pai:
                 continue
-            if r.marker is None or r.marker.evaluate({"extra": ""}):
+            if any(vale(r, e) for e in ativos[pai]):
                 exige.setdefault(filho, set()).add(pai)
                 continue
             for e in extras:
-                if r.marker.evaluate({"extra": e}):
+                if vale(r, e):
                     opcional.setdefault(filho, {}).setdefault(pai, set()).add(e)
     return exige, opcional
 
@@ -279,17 +306,148 @@ def ocorrencias(termos, textos):
     return forte, fraca
 
 
+# ------------------------------------------------------------------ GPU / CUDA
+NOME_DE_GPU = re.compile(r"^(nvidia|cuda|cudf|cuml|cugraph|cupy|rapids)-|-cu\d{2,3}$|-cuda\d*x?$|[-_]gpu$", re.I)
+ARQUIVO_DE_GPU = re.compile(r"(cuda|cublas|cudnn|cudart)[^/]*\.so", re.I)
+FAMILIA_TORCH = {"torch", "torchvision", "torchaudio"}
+# Driver minimo por familia (NVIDIA, CUDA Compatibility, tabela de minor version).
+DRIVER_MINIMO = {11: 450, 12: 525, 13: 580}
+
+
+def executa(*comando):
+    if not shutil.which(comando[0]):
+        return ""
+    try:
+        r = subprocess.run(comando, capture_output=True, text=True, timeout=20)
+        return r.stdout if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def driver_do_container():
+    """(versao do driver, CUDA maximo aceito, placas). So consulta; nao aloca GPU."""
+    smi = shutil.which("nvidia-smi") or "/usr/lib/wsl/lib/nvidia-smi"
+    linhas = executa(smi, "--query-gpu=driver_version,name", "--format=csv,noheader").strip().splitlines()
+    pares = [[x.strip() for x in linha.split(",", 1)] for linha in linhas if "," in linha]
+    if pares:
+        m = re.search(r"CUDA[\w ]*Version\s*:\s*([\d.]+)", executa(smi))
+        return pares[0][0], m.group(1) if m else None, [p[1] for p in pares]
+    try:  # imagem sem nvidia-smi, mas com o driver montado
+        import ctypes
+        v = ctypes.c_int()
+        if ctypes.CDLL("libcuda.so.1").cuDriverGetVersion(ctypes.byref(v)) == 0:
+            return "?", f"{v.value // 1000}.{v.value % 1000 // 10}", []
+    except (OSError, AttributeError, ImportError):
+        pass
+    return None, None, []
+
+
+def toolkit_da_imagem():
+    """Versao do CUDA instalado na imagem (fora do pip), ou None."""
+    casa = os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH") or "/usr/local/cuda"
+    try:
+        with open(os.path.join(casa, "version.json"), encoding="utf-8") as f:
+            return json.load(f)["cuda"]["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    m = re.search(r"release ([\d.]+)", executa("nvcc", "--version") or executa(os.path.join(casa, "bin", "nvcc"), "--version"))
+    if m:
+        return m.group(1)
+    if re.match(r"\d+\.\d+", os.environ.get("CUDA_VERSION", "")):
+        return os.environ["CUDA_VERSION"]
+    achados = glob.glob("/usr/local/cuda-[0-9]*") + glob.glob(casa + "/lib64/libcudart.so.[0-9]*") + glob.glob("/usr/lib/*/libcudart.so.[0-9]*")
+    versoes = [re.search(r"(?:cuda-|\.so\.)([\d.]+)$", a) for a in achados]
+    versoes = sorted((v.group(1) for v in versoes if v), key=len)
+    return versoes[-1] if versoes else None
+
+
+def cuda_do_pacote(n, d):
+    """Versao de CUDA que o pacote usa, lida de arquivos; None se nao der para saber."""
+    if n == "torch":  # version.py e texto: nao importa o torch
+        try:
+            with open(d.locate_file("torch/version.py"), encoding="utf-8") as f:
+                m = re.search(r"^cuda\b[^=]*=\s*['\"]([\d.]+)", f.read(), re.M)
+                if m:
+                    return m.group(1)
+        except OSError:
+            pass
+    m = re.search(r"\+(?:.*?)cu(\d{2})(\d)", d.version)
+    if m:
+        return f"{m.group(1)}.{m.group(2)}"
+    m = re.search(r"cuda(\d{2})x?$|-cu(\d{2})\d?$", n)
+    if m:
+        return m.group(1) or m.group(2)
+    return None
+
+
+def analisa_gpu(dists, declarados):
+    """Bibliotecas de GPU do ambiente: nome -> versao de CUDA (ou None)."""
+    libs = {}
+    for n in declarados & set(dists):
+        d = dists[n]
+        if n in FAMILIA_TORCH and re.search(r"\+cpu$", d.version):
+            continue
+        if NOME_DE_GPU.search(n) or re.search(r"\+.*cu\d{2,3}", d.version) or any(ARQUIVO_DE_GPU.search(str(a)) for a in d.files or []):
+            libs[n] = cuda_do_pacote(n, d)
+    return libs
+
+
+def relata_gpu(libs, dists, transitivas):
+    driver, maximo, placas = driver_do_container()
+    toolkit = toolkit_da_imagem()
+    if not libs and not driver and not toolkit:
+        print("\n=== GPU / CUDA ===\n  nenhum sinal de GPU: nem driver, nem CUDA na imagem, nem bibliotecas")
+        return False
+    print("\n=== GPU / CUDA ===")
+    if driver:
+        print(f"  driver NVIDIA visto pelo container: {driver}" + (f", aceita ate CUDA {maximo}" if maximo else "") + (f" | {len(placas)} placa(s): {placas[0]}" if placas else ""))
+    else:
+        print("  driver NVIDIA visto pelo container: NAO")
+    print(f"  CUDA instalado na imagem: {toolkit or 'nenhum'}")
+    diretas = sorted(n for n in libs if n not in transitivas)
+    print(f"  bibliotecas de GPU no Python: {len(libs)} ({len(diretas)} diretas, {len(libs) - len(diretas)} trazidas por elas)")
+    for n in diretas:
+        print(f"    {n}=={dists[n].version}" + (f"  [CUDA {libs[n]}]" if libs[n] else ""))
+    avisos = []
+    if libs and not driver:
+        if os.path.exists("/proc/driver/nvidia/version"):
+            avisos.append("o servidor tem driver NVIDIA, mas este container nao recebe a GPU. Confira 'gpus' ou 'deploy.resources' no compose.")
+        else:
+            avisos.append("ha bibliotecas de GPU, mas nenhum driver visivel. Rode no servidor que tem a GPU para confirmar.")
+    if driver and not libs:
+        avisos.append("o container ve a GPU, mas nenhuma biblioteca Python instalada usa CUDA." + (" O torch instalado e a versao de CPU." if "torch" in dists else ""))
+    familias = {}
+    for n, v in sorted(libs.items(), key=lambda x: (x[0] in transitivas, x[0] != "torch", x[0])):
+        if v:
+            familias.setdefault(int(v.split(".")[0]), []).append(n)
+    numero = int(driver.split(".")[0]) if driver and driver[0].isdigit() else None
+    for f, nomes in sorted(familias.items()):
+        minimo = DRIVER_MINIMO.get(f)
+        baixo = (minimo and numero and numero < minimo) or (not numero and maximo and int(maximo.split(".")[0]) < f)
+        if baixo:
+            avisos.append(f"{', '.join(nomes[:3])} usa CUDA {f}, que pede driver {minimo or '?'} ou mais novo; " + (f"o visto e {driver}." if numero else f"o visto aceita so ate CUDA {maximo}."))
+    if len(familias) > 1:
+        avisos.append("bibliotecas de familias diferentes de CUDA convivem: " + "; ".join(f"CUDA {f}: {', '.join(x[:3])}" for f, x in sorted(familias.items())) + ". Pode ser intencional; confira.")
+    if toolkit:
+        fora = [n for n in diretas if n not in FAMILIA_TORCH and libs[n] and libs[n].split(".")[0] != toolkit.split(".")[0]]
+        if fora:
+            avisos.append(f"{', '.join(fora)} nao combina com o CUDA {toolkit} da imagem.")
+    for a in avisos:
+        print(f"  ATENCAO: {a}")
+    return bool(driver or toolkit)
+
+
 def le_original(caminho, visitados=None):
-    """Le o requirements original e devolve (opcoes, itens, avulsas, extras).
+    """Le o requirements original e devolve (opcoes, itens, avulsas, extras, travas).
 
     itens: nome normalizado -> linha para o .in, com extras, faixas de versao,
-    URL e condicoes. So a trava '==' sai: quem trava versao e a compilacao.
+    URL e condicoes. A trava '==' vai separada, em travas.
     """
-    opcoes, itens, avulsas, extras = [], {}, [], {}
+    opcoes, itens, avulsas, extras, travas = [], {}, [], {}, {}
     visitados = visitados if visitados is not None else set()
     real = os.path.realpath(caminho)
     if real in visitados or not os.path.isfile(caminho):
-        return opcoes, itens, avulsas, extras
+        return opcoes, itens, avulsas, extras, travas
     visitados.add(real)
     texto = open(caminho, encoding="utf-8-sig", errors="replace").read()
     for linha in re.sub(r"\\\r?\n", " ", texto).splitlines():
@@ -299,11 +457,12 @@ def le_original(caminho, visitados=None):
             continue
         m = re.match(r"(?:-r|--requirement)[ =]?\s*(\S+)", linha)
         if m:
-            o, i, a, e = le_original(os.path.join(os.path.dirname(caminho), m.group(1)), visitados)
+            o, i, a, e, tr = le_original(os.path.join(os.path.dirname(caminho), m.group(1)), visitados)
             opcoes += [x for x in o if x not in opcoes]
             itens = {**i, **itens}
             avulsas += a
             extras = {**e, **extras}
+            travas = {**tr, **travas}
         elif re.match(r"(-i|--index-url|--extra-index-url|-f|--find-links)\b", linha):
             if linha not in opcoes:
                 opcoes.append(linha)
@@ -317,33 +476,67 @@ def le_original(caminho, visitados=None):
             except InvalidRequirement:
                 avulsas.append(linha)  # caminho local ou URL direta
                 continue
-            nova = r.name + (f"[{','.join(sorted(r.extras))}]" if r.extras else "")
-            faixas = ",".join(sorted(str(e) for e in r.specifier if e.operator not in ("==", "===") or str(e).endswith(".*")))
-            nova += f" @ {r.url}" if r.url else faixas
-            nova += f" ; {r.marker}" if r.marker else ""
-            itens[normaliza(r.name)] = nova
+            n = normaliza(r.name)
+            nome = r.name + (f"[{','.join(sorted(r.extras))}]" if r.extras else "")
+            exatas = [e.version for e in r.specifier if e.operator in ("==", "===") and not e.version.endswith(".*")]
+            travas.pop(n, None)
+            if exatas:
+                travas[n] = exatas[0]
+            itens[n] = {"nome": nome, "url": r.url, "marca": f" ; {r.marker}" if r.marker else "",
+                        "faixa": "" if exatas else str(r.specifier)}
             extras[normaliza(r.name)] = {normaliza(e) for e in r.extras}
-    return opcoes, itens, avulsas, extras
+    return opcoes, itens, avulsas, extras, travas
+
+
+def mesma_versao(a, b):
+    """Compara sem a parte local: 2.5.1 e 2.5.1+cu121 sao a mesma trava."""
+    return a == b or a == b.split("+")[0]
+
+
+def versao_so_da_imagem(versao):
+    """Ex.: 2.6.0a0+ecf3bae40a.nv25.1, das imagens da NVIDIA: nao existe em indice nenhum."""
+    local = versao.partition("+")[2]
+    return bool(local) and not re.fullmatch(r"(pt\d+)?(cu\d+|cpu|rocm[\d.]+)", local)
 
 
 def escreve_sugestao(destino, lido, grupos, transitivas, dists):
     """Escreve o requirements.in sugerido. Linha com '# ' na frente = fica de fora."""
-    opcoes, itens, avulsas, _ = lido
+    opcoes, itens, avulsas, _, travas = lido
     tem_original = bool(itens)
+    divergentes = set()
+    # Pacotes que ja vem prontos na imagem base, com versao que nenhum indice publica.
+    da_imagem = {n for _, _, _, nomes in grupos for n in nomes
+                 if versao_so_da_imagem(dists[n].version) and not (itens.get(n) or {}).get("url")}
+    grupos = [(c, t, a, {n: v for n, v in nomes.items() if n not in da_imagem}) for c, t, a, nomes in grupos]
 
     def linha(n, nota=""):
-        texto = itens.get(n) or (dists[n].metadata["Name"] if n in dists else n)
+        """Nome, extras e condicoes do original + a versao que esta rodando hoje."""
+        i = itens.get(n) or {"nome": dists[n].metadata["Name"], "url": None, "marca": ""}
+        notas = [nota] if nota else []
+        if i["url"] and not i["url"].startswith("file:"):
+            texto = f"{i['nome']} @ {i['url']}{i['marca']}"
+        else:
+            texto = f"{i['nome']}=={dists[n].version}{i['marca']}"
+            if i["url"]:
+                notas.append("instalada de um arquivo local: confira a origem")
+        if travas.get(n) and not mesma_versao(travas[n], dists[n].version):
+            notas.append(f"o requirements original pedia {travas[n]}")
+            divergentes.add(n)
         if tem_original and n not in itens:
-            nota = (nota + "; " if nota else "") + "nao estava no requirements.txt"
-        return texto, nota
+            notas.append("nao estava no requirements.txt")
+        return texto, "; ".join(notas)
 
     saida = [
         "# Sugestao gerada por triagem_deptry.sh. Revise so os grupos 3 e 4.",
         "# Linha ativa = fica.  Linha com '# ' na frente = sai.",
-        "# As versoes de hoje sao mantidas na compilacao, pelo requirements.antes.txt.",
+        f"# Versoes: as que estao instaladas e funcionando hoje, com Python {sys.version.split()[0]}.",
     ]
     if opcoes:
         saida += ["", "# Indices de pacotes, copiados do original"] + opcoes
+    for tag in sorted({dists[n].version.split("+")[1] for n in FAMILIA_TORCH & set(dists) if re.search(r"\+(cu\d+|cpu)$", dists[n].version)}):
+        if not any("download.pytorch.org" in o for o in opcoes):
+            saida += ["", f"# Acrescentado: o original nao dizia de onde vem o torch +{tag}, e ele nao esta no PyPI",
+                      f"--extra-index-url https://download.pytorch.org/whl/{tag}"]
     if avulsas:
         saida += ["", "# Instaladas por caminho ou URL: copiadas do original, sem analise"] + avulsas
     contagem = {}
@@ -356,13 +549,16 @@ def escreve_sugestao(destino, lido, grupos, transitivas, dists):
         if not nomes:
             continue
         saida += ["", f"# --- {titulo}"]
-        largura = min(40, max(len(linha(n)[0]) for n in nomes))
+        largura = min(45, max(len(linha(n)[0]) for n in nomes))
         for n in sorted(nomes):
             texto, nota = linha(n, nomes[n])
             saida.append(("" if ativa else "# ") + (f"{texto:<{largura}}  # {nota}" if nota else texto))
     cobertos = set().union(*(set(nomes) for _, _, _, nomes in grupos)) if grupos else set()
     voltam = sorted(n for n in itens if n not in cobertos and n in transitivas)
     sumidas = sorted(n for n in itens if n not in cobertos and n not in transitivas and n not in SEM_ANALISE)
+    if da_imagem:
+        saida += ["", "# --- JA VEM NA IMAGEM BASE, com versao propria dela: nao declare. A linha abaixo e lida pelo --gerar",
+                  "#imagem-base: " + " ".join(sorted(da_imagem))]
     if voltam:
         saida += ["", f"# {len(voltam)} do original sao dependencias de outras: voltam sozinhas na compilacao, se preciso."]
     if de_fora:
@@ -370,10 +566,13 @@ def escreve_sugestao(destino, lido, grupos, transitivas, dists):
                   "#   " + ", ".join(sorted(de_fora))]
     if sumidas:
         saida += ["", "# --- ESTAVAM NO ORIGINAL, MAS NAO ESTAO INSTALADAS neste ambiente. Tire o # se precisar"]
-        saida += [f"# {itens[n]}" for n in sumidas]
+        for n in sumidas:
+            i = itens[n]
+            versao = f" @ {i['url']}" if i["url"] else (f"=={travas[n]}" if n in travas else i["faixa"])
+            saida.append(f"# {i['nome']}{versao}{i['marca']}")
     with open(destino, "w", encoding="utf-8") as f:
         f.write("\n".join(saida) + "\n")
-    return contagem, len(itens), len(voltam), len(sumidas), len(avulsas)
+    return contagem, len(itens), len(voltam), len(sumidas), len(avulsas), sorted(divergentes), sorted(da_imagem)
 
 
 def main():
@@ -439,6 +638,9 @@ def main():
         titulo = f"{s}  [import: {', '.join(sorted(imports)[:4]) or '-'} | comandos: {', '.join(sorted(comandos)[:4]) or '-'}]"
         return {"titulo": titulo, "plugins": plugins, "forte": forte, "fraca": fraca, "opc": opc}
 
+    libs_gpu = analisa_gpu(dists, declarados)
+    gpu_vista = relata_gpu(libs_gpu, dists, {normaliza(x) for x in transitivas})
+
     # Em uso = o que o codigo importa + o que tem indicio proprio + o que esses trazem.
     # Ser opcional de um pacote so conta se esse pacote tambem estiver em uso.
     fichas = {normaliza(s): analisa(s) for s in raizes + transitivas}
@@ -450,7 +652,7 @@ def main():
         mudou = False
         for n in sorted(fichas, key=lambda x: x not in nomes_raizes):  # raizes primeiro
             f = fichas[n]
-            proprio = f["forte"] or (f["plugins"] and n in nomes_raizes)
+            proprio = f["forte"] or (n in nomes_raizes and (f["plugins"] or n in libs_gpu))
             if n not in vivos and (proprio or (n in nomes_raizes and set(f["opc"]) & vivos)):
                 vivos |= fecho({n})
                 if n not in nomes_raizes:
@@ -463,6 +665,8 @@ def main():
         for pai, extras in sorted(f["opc"].items()):
             if pai in vivos:
                 print(f"    opcional de {pai}, extra: {', '.join(extras[:4])}")
+        if normaliza(f["titulo"].split("  [")[0]) in libs_gpu:
+            print("    biblioteca de GPU/CUDA: outra pode carrega-la em execucao, sem import")
         if f["plugins"]:
             print(f"    registra plugin em: {', '.join(f['plugins'][:4])}")
         for linha in f["forte"][:MAX_OCORRENCIAS]:
@@ -499,8 +703,8 @@ def main():
         return
 
     original = os.environ.get("TRIAGEM_REQUISITOS")
-    lido = le_original(original) if original else ([], {}, [], {})
-    _, itens, _, extras_pedidos = lido
+    lido = le_original(original) if original else ([], {}, [], {}, {})
+    _, itens, _, extras_pedidos, _ = lido
 
     def vem_por_extra(n, f):
         """Ex.: uvloop, quando o original pede uvicorn[standard]."""
@@ -518,26 +722,37 @@ def main():
     def nota_opcional(f):
         return "opcional de " + ", ".join(sorted(p for p in f["opc"] if p in vivos)[:3])
 
+    def nota_gpu(n):
+        return f"CUDA {libs_gpu[n]}" if libs_gpu.get(n) else "GPU"
+
     vivas = {n: f for n, f in fichas.items() if n in nomes_raizes and n in vivos}
     fortes = {n: nota_citada(f) for n, f in vivas.items() if f["forte"] or f["plugins"]}
     fortes.update({n: nota_citada(f) for n, f in citadas.items()})
     grupos = [
-        ("importadas", "1. IMPORTADAS NO CODIGO: ficam", True, {n: "" for n in usados}),
+        ("importadas", "1. IMPORTADAS NO CODIGO: ficam", True, {n: nota_gpu(n) if n in libs_gpu else "" for n in usados}),
         ("citadas", "2. CITADAS NO PROJETO: ficam", True, fortes),
         ("opcionais", "3. SO OPCIONAIS DE OUTRA: ficam por seguranca. Ponha # nas que voce sabe que nao usa", True,
-         {n: nota_opcional(f) for n, f in vivas.items() if n not in fortes and not vem_por_extra(n, f)}),
+         {n: nota_opcional(f) for n, f in vivas.items() if n not in fortes and n not in libs_gpu and not vem_por_extra(n, f)}),
+        ("gpu", "GPU/CUDA SEM IMPORT: ficam, porque outras podem carrega-las em execucao" if gpu_vista else
+         "GPU/CUDA SEM IMPORT: ficam por seguranca. A GPU NAO foi vista aqui; se o sistema roda so em CPU, ponha #", True,
+         {n: nota_gpu(n) for n in vivas if n in libs_gpu and n not in fortes}),
         ("sem", "4. SEM INDICIO: fora. Tire o # das que quiser manter", False,
          {n: "" for n in fichas if n in nomes_raizes and n not in vivos}),
     ]
-    c, orig, voltam, sumidas, avulsas = escreve_sugestao(
+    c, orig, voltam, sumidas, avulsas, divergentes, da_imagem = escreve_sugestao(
         destino, lido, grupos, {normaliza(x) for x in transitivas}, dists)
     print("\n=== SUGESTAO DE requirements.in ===")
-    print(f"  ativas: {c['importadas']} importadas + {c['citadas']} citadas + {c['opcionais']} opcionais (revise estas)")
+    print(f"  ativas: {c['importadas']} importadas + {c['citadas']} citadas + {c['opcionais']} opcionais (revise estas)"
+          + (f" + {c['gpu']} de GPU sem import" if c["gpu"] else ""))
     print(f"  comentadas: {c['sem']} sem indicio")
     if orig:
         print(f"  o requirements original tinha {orig} pacotes; {voltam} sao dependencias de outras e {sumidas} nao estao instalados")
     else:
         print("  ATENCAO: requirements original nao encontrado; extras como [standard] nao foram recuperados. Use --requisitos ARQUIVO.")
+    if divergentes:
+        print(f"  ATENCAO: {len(divergentes)} com versao instalada diferente da pedida no original; vale a instalada: {', '.join(divergentes[:6])}")
+    if da_imagem:
+        print(f"  ja vem na imagem base, com versao propria dela: {', '.join(da_imagem)}")
     if avulsas:
         print(f"  {avulsas} instalada(s) por caminho ou URL foram copiadas sem analise")
 
@@ -603,8 +818,10 @@ if [ "$MODO" = gerar ]; then
   if grep -qE '^(-i|--index-url|--extra-index-url|-f|--find-links)' "$PROJ/requirements.in"; then
     set -- --index-strategy unsafe-best-match --emit-index-url --emit-find-links
   fi
+  sed -n 's/^#imagem-base: //p' "$PROJ/requirements.in" | tr ' ' '\n' > "$INT/imagem-base.txt"
+  if grep -q . "$INT/imagem-base.txt"; then set -- "$@" --excludes "$INT/imagem-base.txt"; fi
   cd "$PROJ"
-  echo "==> Compilando requirements.in com as versoes de hoje"
+  echo "==> Compilando requirements.in"
   "$FERR/bin/uv" pip compile -q --python "$PY" "$@" requirements.in \
     -c "$OUT/requirements.antes.txt" -o "$OUT/requirements.novo.txt" > /dev/null || falha "o uv nao conseguiu montar a lista (mensagem acima)."
   exit 0
@@ -612,7 +829,7 @@ fi
 
 # A foto do ambiente vem ANTES das ferramentas, que vao para uma pasta separada.
 "$PY" "$INT/lista.py" > "$INT/lista.txt"
-cp "$INT/lista.txt" "$OUT/requirements.antes.txt"
+"$PY" "$INT/lista.py" --tudo > "$OUT/requirements.antes.txt"
 grep -q "==" "$INT/lista.txt" || falha "nenhum pacote instalado em $PY. E o Python certo?"
 
 echo "==> Baixando deptry e ruff para uma pasta temporaria"
@@ -643,7 +860,7 @@ TRIAGEM_FERRAMENTAS="$FERR" TRIAGEM_LISTA="$INT/lista.txt" TRIAGEM_REQUISITOS="$
   TRIAGEM_SUGESTAO="$OUT/requirements.in.sugerido" "$PY" "$INT/triagem_deptry.py" "$OUT/deptry-antes.txt" . > "$OUT/triagem.txt"
 mortos=$(grep -c ' F401 ' "$OUT/imports-mortos.txt" || true)
 if [ "$mortos" -gt 0 ]; then
-  printf '\nATENCAO: %s import(s) morto(s) em imports-mortos.txt. Apague-os e rode de novo: eles escondem sobras.\n' "$mortos" >> "$OUT/triagem.txt"
+  printf '\nATENCAO: %s import(s) morto(s) em imports-mortos.txt. Eles escondem sobras: confira, apague\ne rode de novo. Nao apague os que tem efeito so por serem importados (ex.: import torch, que carrega o CUDA).\n' "$mortos" >> "$OUT/triagem.txt"
 fi
 FIM_DENTRO
 
@@ -689,10 +906,16 @@ if [ "$MODO" = gerar ]; then
   ANTES=$(nomes "$SAIDA/requirements.antes.txt"); NOVO=$(nomes "$SAIDA/requirements.novo.txt")
   SAEM=$(LC_ALL=C comm -23 <(cut -d= -f1 <<<"$ANTES" | LC_ALL=C sort -u) <(cut -d= -f1 <<<"$NOVO" | LC_ALL=C sort -u))
   MUDAM=$(LC_ALL=C comm -13 <(printf '%s\n' "$ANTES") <(printf '%s\n' "$NOVO"))
-  printf '\nPacotes: %s -> %s\n' "$(grep -c . <<<"$ANTES")" "$(grep -c . <<<"$NOVO")"
+  BASE=$(sed -n 's/^#imagem-base: //p' requirements.in | tr ' ' '\n')
+  SAEM=$(grep -vxE 'setuptools|wheel' <<<"$SAEM" | grep -vxF -- "${BASE:-nenhum}" || true)
+  conta() { grep -cvE '^(setuptools|wheel)==' <<<"$1" || true; }
+  printf '\nPacotes: %s -> %s\n' "$(conta "$ANTES")" "$(conta "$NOVO")"
   printf 'Saem: %s\n' "$(paste -sd' ' <<<"${SAEM:-nenhum}")"
   if [ -n "$MUDAM" ]; then printf 'ATENCAO, novos ou com versao diferente: %s\n' "$(paste -sd' ' <<<"$MUDAM")"
   else printf 'Versoes: todas iguais as de hoje\n'; fi
+  if [ -n "$BASE" ]; then printf 'Ficam por conta da imagem base, fora da lista: %s\n' "$(paste -sd' ' <<<"$BASE")"; fi
+  GPU=$(grep -E '^(nvidia|cuda|cupy|torch|torchvision|torchaudio|triton)(-|$)|-(cu[0-9]+|cuda[0-9]*x?|gpu)$' <<<"$SAEM" | paste -sd' ' || true)
+  if [ -n "$GPU" ]; then printf 'ATENCAO, saem bibliotecas de GPU: %s\n  Confirme que nenhuma outra as usa: sem elas, algumas passam a rodar em CPU sem avisar.\n' "$GPU"; fi
   printf '\nSeu requirements.txt NAO foi alterado. Se estiver de acordo:\n'
   printf '  cp triagem-deptry/requirements.novo.txt %s\n' "${REQUISITOS:-requirements.txt}"
   exit 0
