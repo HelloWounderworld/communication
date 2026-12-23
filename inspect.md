@@ -1,99 +1,62 @@
-Os passos 2, 3, 6 e 8 são do script; o resto é com você. Troque `NOME` pelo nome do seu serviço.
+Você já comentou os imports, então parte daqui. Troque `NOME` pelo nome do seu serviço.
 
-## Preparação
-**1. Coloque o script na pasta do `docker-compose.yml`:**
+**Antes:** substitua o script pela última versão que mandei. Se você já aplicou um `requirements.txt` novo, volte ao original primeiro.
+
+## 1. Confirme que os imports estão limpos
 ```bash
-cd /caminho/do/projeto
 chmod +x triagem_deptry.sh
-docker compose config --services        # mostra o NOME
-```
-Rode o sistema uma vez, como sempre, e **guarde o resultado e o tempo**. É a referência dos dois testes.
-
-## Limpeza 1: imports
-
-**2. Mapeie os imports:**
-```bash
 ./triagem_deptry.sh --servico NOME --imports
 ```
-Você verá algo assim:
-```text
-12 imports em 1 arquivos .py: 2 sem uso, 0 para conferir
+✅ Siga quando aparecer `Nenhum import sem uso pendente`.
 
-app/main.py
-  [ ] linha 11: import tqdm
-  [ ] linha 37: import json
-        o bloco fica vazio e o arquivo quebra: ponha um pass no lugar
-```
-
-**3. Comente os imports e repita o passo 2.** No exemplo, ficaria:
-```python
-# import tqdm              # linha 11
-
-def antiga():
-    pass  # import json    # linha 37
-```
-Para manter um import de propósito: `import x  # noqa: F401  # motivo`.
-
-Pare quando aparecer `Nenhum import sem uso pendente. Pode seguir para a triagem.`
-
-**4. Teste 1**, com as bibliotecas de hoje:
+## 2. Teste 1: só o código mudou
 ```bash
 docker compose up -d --build --force-recreate NOME
 ```
-Compare com a referência. Se estiver igual, apague os comentados e faça um commit.
+✅ O sistema funciona como antes? Faça um commit. Se bugou, a causa é algum import que você comentou.
 
-## Limpeza 2: bibliotecas
-
-**5. Guarde a lista atual:**
-```bash
-cp requirements.txt requirements.original.txt
-```
-
-**6. Rode a triagem:**
+## 3. Rode a triagem
 ```bash
 ./triagem_deptry.sh --servico NOME
-```
-
-**7. Copie a sugestão e revise só os grupos 3 e 4:**
-```bash
 cp triagem-deptry/requirements.in.sugerido requirements.in
-nano requirements.in
 ```
-```text
-# --- 3. SO OPCIONAIS DE OUTRA     <- ponha # nas que você sabe que não usa
-lxml==6.2.1    # opcional de pandas
+**Não pule o `cp`**, senão você usa a lista antiga.
 
-# --- 4. SEM INDICIO: fora         <- tire o # das que quiser manter
-# rich==15.0.0
-```
-Na dúvida, mantenha.
+## 4. Revise o `requirements.in`
+Olhe só os grupos 3 e 4, que já vêm comentados. **Tire o `#` apenas do que você sabe que usa.** Se não reconhecer nada ali, não mexa.
 
-**8. Gere a lista final:**
+## 5. Gere a lista final
 ```bash
 ./triagem_deptry.sh --servico NOME --gerar
 ```
-```text
-Pacotes: 33 -> 21
-Saem: flask rich tqdm ...
-Versoes: todas iguais as de hoje
-```
-Confira a linha `Saem:`. Se aparecer `BLOQUEADO`, o script mostra qual arquivo ainda importa a biblioteca e o que fazer.
-
-**9. Teste 2**, com a lista nova:
+✅ Confira a linha `Saem:`. Se estranhar algo que ficou, veja o motivo:
 ```bash
+grep '^NOME_DA_BIBLIOTECA' triagem-deptry/por-que-ficou.txt
+```
+Se aparecer `BLOQUEADO`, o script mostra qual arquivo ainda importa a biblioteca.
+
+## 6. Teste 2: só as bibliotecas mudaram
+```bash
+cp requirements.txt requirements.original.txt
 cp triagem-deptry/requirements.novo.txt requirements.txt
 docker compose build --no-cache NOME
 docker compose up -d --force-recreate NOME
 ```
-Compare de novo com a referência. Se estiver igual, faça outro commit.
+✅ Compare o **resultado** e o **tempo** com os de antes, não só se deu erro. Como você usa GPU, confira também se ela continua ativa (se usar PyTorch):
+```bash
+docker compose exec NOME python -c "import torch; print(torch.cuda.is_available())"
+```
+Tem que dar `True`.
 
-## Se bugar no teste 2
-Volte ao que funcionava:
+## 7. Feche
+Se passou, faça o commit do `requirements.in` e do `requirements.txt`, e apague o `requirements.original.txt`.
+
+**Se bugou:**
 ```bash
 cp requirements.original.txt requirements.txt
 docker compose build NOME
 docker compose up -d --force-recreate NOME
 ```
-Depois, devolva ao `requirements.in` a biblioteca que o erro cita e repita os passos 8 e 9. Se o erro não citar nenhuma, devolva todas as da linha `Saem:` e tire uma por vez.
+Depois, tire o `#` da biblioteca que o erro cita no `requirements.in` e repita os passos 5 e 6. Se ela não estiver lá, acrescente-a.
 
-Comece pelos passos 1 e 2, que não alteram o projeto, e cole aqui o que aparecer. Vemos juntos o que comentar.
+Comece pelos passos 1 e 2 e me diga se o teste 1 passou. No passo 5, cole aqui a linha `Saem:` antes de aplicar, e eu olho com você se há algo arriscado nela.

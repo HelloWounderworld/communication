@@ -87,12 +87,12 @@ MARCA=".criada-por-triagem-deptry"
 if [ "$MODO" = gerar ]; then
   [ -f "$SAIDA/requirements.antes.txt" ] || erro "rode primeiro sem --gerar, para fazer a triagem"
   [ -f requirements.in ] || erro "falta o requirements.in. Revise a sugestao e rode: cp triagem-deptry/requirements.in.sugerido requirements.in"
-  rm -f "${SAIDA:?}/requirements.novo.txt" "${SAIDA:?}/bloqueio.txt"
+  rm -f "${SAIDA:?}/requirements.novo.txt" "${SAIDA:?}/bloqueio.txt" "${SAIDA:?}/por-que-ficou.txt"
 elif [ "$MODO" = imports ] && [ -f "$SAIDA/$MARCA" ]; then
   # A sugestao e o relatorio da triagem anterior nao valem mais: o codigo mudou desde entao.
   if [ -f "$SAIDA/requirements.in.sugerido" ]; then SUGESTAO_VELHA=1; fi
   rm -f "${SAIDA:?}/imports-mapa.txt" "${SAIDA:?}/imports-a-revisar.txt" "${SAIDA:?}/requirements.in.sugerido" \
-    "${SAIDA:?}/triagem.txt" "${SAIDA:?}/deptry-antes.txt" "${SAIDA:?}/requirements.novo.txt"
+    "${SAIDA:?}/triagem.txt" "${SAIDA:?}/deptry-antes.txt" "${SAIDA:?}/requirements.novo.txt" "${SAIDA:?}/por-que-ficou.txt"
 elif [ -e "$SAIDA" ]; then
   # So apaga a pasta se ela tiver sido criada por este script.
   [ -f "$SAIDA/$MARCA" ] || erro "$SAIDA ja existe e nao foi criada por este script. Renomeie-a."
@@ -179,6 +179,18 @@ ARQUIVO_DE_TESTE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py|conftest\.py|[^/]*_
 NOMES_GENERICOS = {"test", "tests", "docs", "doc", "examples", "example", "src", "scripts", "benchmarks", "tools",
                    "requirements", "config", "utils", "common", "core", "data", "models", "app", "setup", "version"}
 MAX_OCORRENCIAS = 4
+# Opcionais que outra biblioteca abre por baixo quando o codigo usa certo recurso.
+SINAIS_DE_USO = {
+    "pyarrow": r"\b(?:read|to)_(?:parquet|feather|orc)\b", "fastparquet": r"\b(?:read|to)_parquet\b",
+    "openpyxl": r"\b(?:read_excel|to_excel|ExcelWriter|ExcelFile)\b", "xlsxwriter": r"\b(?:to_excel|ExcelWriter)\b",
+    "xlrd": r"\b(?:read_excel|ExcelFile)\b", "lxml": r"\b(?:BeautifulSoup\(|read_html\b|read_xml\b|to_xml\b)",
+    "html5lib": r"\bread_html\b", "tabulate": r"\bto_markdown\b", "tables": r"\b(?:read_hdf|to_hdf|HDFStore)\b",
+    "sqlalchemy": r"\b(?:read_sql\w*|to_sql)\b", "matplotlib": r"\.(?:plot|hist|boxplot)\b", "jinja2": r"\.style\b",
+    "accelerate": r"\b(?:device_map|low_cpu_mem_usage|TrainingArguments|Trainer)\b",
+    "sentencepiece": r"\b(?:\w*(?:T5|Llama|XLMRoberta|Albert|MBart|Marian|Pegasus|NLLB|Nllb)\w*Tokenizer\w*|use_fast\s*=\s*False)\b",
+    "einops": r"\btrust_remote_code\b", "python-multipart": r"\b(?:UploadFile|Form\(|File\()", "email-validator": r"\bEmailStr\b",
+    "soundfile": r"\b(?:torchaudio\.load|Audio\()", "bottleneck": r"\.rolling\(|\bnan(?:mean|median|std)\b|\.median\(",
+}
 
 
 def normaliza(nome):
@@ -226,7 +238,7 @@ def nomes_de_import(dist):
     return {n for n in nomes if n.isidentifier() and not n.startswith("_") and n.lower() not in NOMES_GENERICOS}
 
 
-def relacoes(dists):
+def relacoes(dists, extras_pedidos=None):
     """Quem exige e quem usa como opcional, ja avaliando Python e plataforma."""
     pedidos = {}
     for pai, d in dists.items():
@@ -242,7 +254,7 @@ def relacoes(dists):
 
     # Extras pedidos por outra dependencia contam como exigencia. Ex.: o torch pede
     # cuda-toolkit[cublas], e por isso exige nvidia-cublas.
-    ativos = {n: {""} for n in dists}
+    ativos = {n: {""} | set((extras_pedidos or {}).get(n, ())) for n in dists}
     fila = list(dists)
     while fila:
         pai = fila.pop()
@@ -548,7 +560,7 @@ def escreve_sugestao(destino, lido, grupos, transitivas, dists):
         return texto, "; ".join(notas)
 
     saida = [
-        "# Sugestao gerada por triagem_deptry.sh. Revise so os grupos 3 e 4.",
+        "# Sugestao gerada por triagem_deptry.sh. Nos grupos 3 e 4, tire o # so do que voce usa.",
         "# Linha ativa = fica.  Linha com '# ' na frente = sai.",
         f"# Versoes: as que estao instaladas e funcionando hoje, com Python {sys.version.split()[0]}.",
     ]
@@ -594,6 +606,36 @@ def escreve_sugestao(destino, lido, grupos, transitivas, dists):
     with open(destino, "w", encoding="utf-8") as f:
         f.write("\n".join(saida) + "\n")
     return contagem, len(itens), len(voltam), len(sumidas), len(avulsas), sorted(divergentes), sorted(da_imagem)
+
+
+def sinal_de_uso(n, imports, pais, dists, codigo):
+    """Uma opcional que o codigo usa sem importar: por um recurso conhecido, ou por um modulo do pai que a importa."""
+    if n in SINAIS_DE_USO:
+        for caminho, texto in codigo:
+            soltas = None
+            for m in re.finditer(SINAIS_DE_USO[n], texto):
+                linha = texto.count("\n", 0, m.start()) + 1
+                inicio = texto.rfind("\n", 0, m.start()) + 1
+                if soltas is None:
+                    soltas = linhas_de_texto_solto(texto)
+                if "#" not in texto[inicio:m.start()] and linha not in soltas:
+                    return f"o codigo usa {m.group(0).strip('.(')} em {caminho}:{linha}"
+    importa = re.compile(r"^\s*(?:from|import)\s+(?:" + "|".join(map(re.escape, sorted(imports))) + r")\b", re.M) if imports else None
+    for pai in sorted(pais):
+        topos = nomes_de_import(dists[pai])
+        # Modulos internos do pai que o projeto importa, como django_tables2.export.
+        usados = {(m, c) for c, texto in codigo for m in re.findall(r"^\s*(?:from|import)\s+([\w.]+\.[\w.]+)", texto, re.M) if m.split(".")[0] in topos}
+        for modulo, caminho in sorted(usados) if importa else []:
+            pasta = modulo.replace(".", "/")
+            for arq in dists[pai].files or []:
+                if str(arq) == pasta + ".py" or str(arq).startswith(pasta + "/") and str(arq).endswith(".py"):
+                    try:
+                        with open(dists[pai].locate_file(arq), encoding="utf-8", errors="replace") as f:
+                            if importa.search(f.read()):
+                                return f"{modulo}, importado em {caminho}, a utiliza"
+                    except OSError:
+                        continue
+    return ""
 
 
 def main():
@@ -667,14 +709,19 @@ def main():
     fichas = {normaliza(s): analisa(s) for s in raizes + transitivas}
     nomes_raizes = {normaliza(s) for s in raizes}
     vivos = fecho(declarados - {normaliza(s) for s in suspeitos})
+    codigo = [(c, x) for c, x in textos if c.endswith(".py")]
     citadas = {}  # transitivas que perderiam todos os pais, mas aparecem no projeto
     mudou = True
     while mudou:
         mudou = False
         for n in sorted(fichas, key=lambda x: x not in nomes_raizes):  # raizes primeiro
             f = fichas[n]
-            proprio = f["forte"] or (n in nomes_raizes and (f["plugins"] or n in libs_gpu))
-            if n not in vivos and (proprio or (n in nomes_raizes and set(f["opc"]) & vivos)):
+            if n in vivos:
+                continue
+            # Ser opcional de outra nao basta: so fica se houver sinal de que o recurso e usado.
+            if not f["forte"] and n in nomes_raizes and set(f["opc"]) & vivos and "sinal" not in f:
+                f["sinal"] = sinal_de_uso(n, nomes_de_import(dists[n]), set(f["opc"]) & vivos, dists, codigo)
+            if f["forte"] or f.get("sinal") or (n in nomes_raizes and n in libs_gpu):
                 vivos |= fecho({n})
                 if n not in nomes_raizes:
                     citadas[n] = f
@@ -690,6 +737,8 @@ def main():
             print("    biblioteca de GPU/CUDA: outra pode carrega-la em execucao, sem import")
         if f["plugins"]:
             print(f"    registra plugin em: {', '.join(f['plugins'][:4])}")
+        if f.get("sinal"):
+            print(f"    {f['sinal']}")
         for linha in f["forte"][:MAX_OCORRENCIAS]:
             print(f"    {linha}")
         if len(f["forte"]) > MAX_OCORRENCIAS:
@@ -698,7 +747,8 @@ def main():
             print(f"    so citada em comentario/documentacao: {f['fraca'][0]}")
 
     com = [f for n, f in fichas.items() if n in nomes_raizes and n in vivos]
-    sem = [f for n, f in fichas.items() if n in nomes_raizes and n not in vivos]
+    so_opcionais = {n for n, f in fichas.items() if n in nomes_raizes and n not in vivos and (set(f["opc"]) & vivos or f["plugins"])}
+    sem = [f for n, f in fichas.items() if n in nomes_raizes and n not in vivos and n not in so_opcionais]
     print(f"\n=== COM INDICIO DE USO: conferir antes de decidir ({len(com)}) ===")
     for f in com:
         imprime(f)
@@ -706,6 +756,9 @@ def main():
         print(f"\n=== TRANSITIVAS CITADAS NO PROJETO: declare se o uso for real ({len(citadas)}) ===")
         for f in citadas.values():
             imprime(f)
+    print(f"\n=== SO OPCIONAIS: ninguem exige, e nao ha sinal de uso ({len(so_opcionais)}) ===")
+    for n in sorted(so_opcionais):
+        imprime(fichas[n])
     print(f"\n=== SEM INDICIO: candidatas a sair, sujeitas ao teste final ({len(sem)}) ===")
     for f in sem:
         print(f"  {f['titulo']}")
@@ -738,10 +791,11 @@ def main():
         if locais and all(ARQUIVO_DE_TESTE.search(x) for x in locais):
             return f"so em testes ({locais[0]}): considere requirements-dev.in"
         fora = next((x for x in locais if not ARQUIVO_DE_TESTE.search(x)), None)
-        return f"citada em {fora}" if fora else f"registra plugin em {', '.join(f['plugins'][:2])}"
+        return f"citada em {fora}" if fora else f["sinal"]
 
     def nota_opcional(f):
-        return "opcional de " + ", ".join(sorted(p for p in f["opc"] if p in vivos)[:3])
+        pais = sorted(p for p in f["opc"] if p in vivos)[:3]
+        return "opcional de " + ", ".join(pais) if pais else f"registra plugin em {', '.join(f['plugins'][:2])}"
 
     def nota_gpu(n):
         return f"CUDA {libs_gpu[n]}" if libs_gpu.get(n) else "GPU"
@@ -759,27 +813,27 @@ def main():
 
     so_mortas = {n: onde for n, onde in so_mortas.items() if so_o_import(n, onde)}
     vivas = {n: f for n, f in fichas.items() if n in nomes_raizes and n in vivos and n not in so_mortas}
-    fortes = {n: nota_citada(f) for n, f in vivas.items() if f["forte"] or f["plugins"]}
+    fortes = {n: nota_citada(f) for n, f in vivas.items() if f["forte"] or f.get("sinal")}
     fortes.update({n: nota_citada(f) for n, f in citadas.items() if n not in so_mortas})
     grupos = [
         ("importadas", "1. IMPORTADAS NO CODIGO: ficam", True, {n: nota_gpu(n) if n in libs_gpu else "" for n in usados if n not in so_mortas}),
         ("so_mortas", "1b. IMPORTADAS, MAS SEM USO: ficam ate voce tirar o import. Depois rode a triagem de novo", True,
          {n: "sem uso em " + ", ".join(onde[:2]) + (f" e mais {len(onde) - 2}" if len(onde) > 2 else "") for n, onde in so_mortas.items()}),
         ("citadas", "2. CITADAS NO PROJETO: ficam", True, fortes),
-        ("opcionais", "3. SO OPCIONAIS DE OUTRA: ficam por seguranca. Ponha # nas que voce sabe que nao usa", True,
-         {n: nota_opcional(f) for n, f in vivas.items() if n not in fortes and n not in libs_gpu and not vem_por_extra(n, f)}),
+        ("opcionais", "3. SO OPCIONAIS: fora, porque ninguem exige. Tire o # se voce usa o recurso", False,
+         {n: nota_opcional(fichas[n]) for n in so_opcionais if n not in so_mortas and not vem_por_extra(n, fichas[n])}),
         ("gpu", "GPU/CUDA SEM IMPORT: ficam, porque outras podem carrega-las em execucao" if gpu_vista else
          "GPU/CUDA SEM IMPORT: ficam por seguranca. A GPU NAO foi vista aqui; se o sistema roda so em CPU, ponha #", True,
          {n: nota_gpu(n) for n in vivas if n in libs_gpu and n not in fortes}),
         ("sem", "4. SEM INDICIO: fora. Tire o # das que quiser manter", False,
-         {n: "" for n in fichas if n in nomes_raizes and n not in vivos}),
+         {n: "" for n in fichas if n in nomes_raizes and n not in vivos and n not in so_opcionais and n not in so_mortas}),
     ]
     c, orig, voltam, sumidas, avulsas, divergentes, da_imagem = escreve_sugestao(
         destino, lido, grupos, {normaliza(x) for x in transitivas}, dists)
     print("\n=== SUGESTAO DE requirements.in ===")
-    print(f"  ativas: {c['importadas']} importadas" + (f" + {c['so_mortas']} importadas sem uso" if c["so_mortas"] else "") + f" + {c['citadas']} citadas + {c['opcionais']} opcionais (revise estas)"
+    print(f"  ativas: {c['importadas']} importadas" + (f" + {c['so_mortas']} importadas sem uso" if c["so_mortas"] else "") + f" + {c['citadas']} citadas"
           + (f" + {c['gpu']} de GPU sem import" if c["gpu"] else ""))
-    print(f"  comentadas: {c['sem']} sem indicio")
+    print(f"  comentadas: {c['opcionais']} so opcionais + {c['sem']} sem indicio")
     if orig:
         print(f"  o requirements original tinha {orig} pacotes; {voltam} sao dependencias de outras e {sumidas} nao estao instalados")
     else:
@@ -1144,13 +1198,48 @@ def confere_lista(p, novo, da_imagem):
     return quebram, avisam
 
 
+def por_que_ficou(p, raiz, dists, novo):
+    """Para cada pacote da lista final, o caminho ate o codigo: (linhas, avisos sobre imports comentados)."""
+    _, itens, _, extras, _ = base.le_original(os.path.join(raiz, "requirements.in"))
+    presentes = {n for n in base.le_requisitos(novo) if n in dists}
+    exige, _ = base.relacoes(dists, extras)
+
+    def raiz_de(n):
+        u = p.uso.get(n, {"vivos": [], "mortos": []})
+        if u["vivos"]:
+            return f"(importada em {u['vivos'][0]})"
+        return f"(importada sem uso em {u['mortos'][0]})" if u["mortos"] else "(esta no requirements.in, sem import)"
+
+    motivo = {}
+    # Primeiro as que o codigo usa: assim o caminho mostrado chega ao codigo sempre que existir um.
+    fila = sorted((n for n in itens if n in presentes), key=lambda n: (not p.uso.get(n, {}).get("vivos"), n))
+    for n in fila:
+        motivo[n] = raiz_de(n)
+    for etapa in ([n for n in fila if p.uso.get(n, {}).get("vivos")], fila):
+        while etapa:
+            pai = etapa.pop(0)
+            for filho in sorted(presentes - set(motivo)):
+                if pai in exige.get(filho, ()):
+                    motivo[filho] = f"<- {pai} {motivo[pai]}"
+                    etapa.append(filho)
+    comentados = {}
+    for c, a in p.arquivos.items():
+        for i, linha in enumerate(a.texto.splitlines(), 1):
+            m = re.match(r"\s*(?:pass\s*)?#+\s*(?:from\s+(\w+)[\w.]*\s+import\b|import\s+(\w+))", linha)
+            for b in p.provedores.get((m.group(1) or m.group(2)), ()) if m else ():
+                if b in motivo and not p.uso.get(b, {}).get("vivos"):
+                    comentados.setdefault(b, f"{c}:{i}")
+    return motivo, comentados
+
+
 def main():
     modo, raiz, saida, interno = sys.argv[1:5]
     achados = []
     for arquivo in ("ruff.json", "ruff-sem-noqa.json"):
         with open(os.path.join(interno, arquivo), encoding="utf-8") as f:
             achados.append(json.load(f))
-    p = analisa(raiz, base.instalados(), *achados)
+    dists = base.instalados()
+    p = analisa(raiz, dists, *achados)
     if modo == "gerar":
         novo, da_imagem = os.path.join(interno, "novo.txt"), open(os.path.join(interno, "imagem-base.txt"), encoding="utf-8").read().split()
         quebram, avisam = confere_lista(p, novo, da_imagem)
@@ -1162,6 +1251,14 @@ def main():
                 f.write(f"ATENCAO: {len(p.ilegiveis)} arquivo(s) .py com erro de sintaxe: {', '.join(sorted(p.ilegiveis)[:5])}\n")
             for b, onde in sorted(avisam.items()):
                 f.write(f"ATENCAO: {b} saiu, mas ainda aparece em teste ou dentro de um try: {', '.join(onde[:3])}\n")
+        motivo, comentados = por_que_ficou(p, raiz, dists, novo)
+        with open(os.path.join(saida, "por-que-ficou.txt"), "w", encoding="utf-8") as f:
+            f.write("Por que cada pacote esta na lista final. A seta quer dizer: exigida por.\n\n")
+            for n, m in sorted(motivo.items()):
+                f.write(f"{n} {m}\n")
+        with open(os.path.join(interno, "comentados.txt"), "w", encoding="utf-8") as f:
+            for n, onde in sorted(comentados.items()):
+                f.write(f"  {n} {motivo[n]}\n")
         if quebram:
             with open(os.path.join(saida, "bloqueio.txt"), "w", encoding="utf-8") as f:
                 for b, onde in sorted(quebram.items()):
@@ -1342,6 +1439,7 @@ else
   fi
 fi
 RESUMO=$(cat "$INTERNO/resumo-imports.txt" 2>/dev/null || true); AVISOS=$(cat "$INTERNO/avisos.txt" 2>/dev/null || true)
+COMENTADOS=$(cat "$INTERNO/comentados.txt" 2>/dev/null || true)
 rm -rf "${SAIDA:?}/interno"
 
 if [ "$MODO" = imports ]; then
@@ -1380,6 +1478,8 @@ if [ "$MODO" = gerar ]; then
   if [ -n "$BASE" ]; then printf 'Ficam por conta da imagem base, fora da lista: %s\n' "$(paste -sd' ' <<<"$BASE")"; fi
   GPU=$(grep -E '^(nvidia|cuda|cupy|torch|torchvision|torchaudio|triton)(-|$)|-(cu[0-9]+|cuda[0-9]*x?|gpu)$' <<<"$SAEM" | paste -sd' ' || true)
   if [ -n "$GPU" ]; then printf 'ATENCAO, saem bibliotecas de GPU: %s\n  Confirme que nenhuma outra as usa: sem elas, algumas passam a rodar em CPU sem avisar.\n' "$GPU"; fi
+  if [ -n "$COMENTADOS" ]; then printf 'Voce comentou o import destas, mas elas continuam:\n%s\n' "$COMENTADOS"; fi
+  printf 'O motivo de cada pacote da lista esta em triagem-deptry/por-que-ficou.txt\n'
   if [ -n "$AVISOS" ]; then printf '%s\n' "$AVISOS"; fi
   printf '\nSeu requirements.txt NAO foi alterado. Se estiver de acordo:\n'
   printf '  cp triagem-deptry/requirements.novo.txt %s\n' "${REQUISITOS:-requirements.txt}"
@@ -1389,5 +1489,5 @@ fi
 printf '\n'
 cat "$SAIDA/triagem.txt"
 printf '\nResultados em %s\n' "$SAIDA"
-printf 'Nada foi removido. Proximo passo: revise triagem-deptry/requirements.in.sugerido (grupos 3 e 4),\n'
+printf 'Nada foi removido. Proximo passo: revise triagem-deptry/requirements.in.sugerido (nos grupos 3 e 4, tire o # do que voce usa),\n'
 printf 'copie-o para requirements.in e rode este script de novo com --gerar.\n'
