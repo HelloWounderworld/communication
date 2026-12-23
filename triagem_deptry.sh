@@ -3,6 +3,7 @@
 #
 #   Com Docker Compose:  ./triagem_deptry.sh --servico app
 #   Sem Docker (venv):   ./triagem_deptry.sh --python .venv/bin/python
+#   Antes de tudo:       repita o mesmo comando com --imports no fim
 #   Depois de revisar:   repita o mesmo comando com --gerar no fim
 #
 # So inspeciona: monta o projeto como somente leitura no container e nao altera
@@ -16,6 +17,7 @@ Uso: triagem_deptry.sh (--servico NOME | --python CAMINHO) [opcoes]
   --servico NOME     servico do docker compose a analisar
   --python CAMINHO   Python do ambiente. Sozinho: analisa um venv, sem Docker.
                      Com --servico: caminho do Python dentro do container.
+  --imports          so mapeia os imports e lista os que ninguem usa (primeiro passo)
   --gerar            monta a lista final a partir do requirements.in que voce revisou
   --requisitos ARQ   requirements original, dentro do projeto (padrao: requirements.txt)
   --projeto PASTA    pasta do projeto (padrao: a atual)
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
       esac
       shift 2 ;;
     --gerar) MODO=gerar; shift ;;
+    --imports) MODO=imports; shift ;;
     -h|--help) ajuda; exit 0 ;;
     *) ajuda >&2; erro "opcao desconhecida: $1" ;;
   esac
@@ -84,6 +87,10 @@ MARCA=".criada-por-triagem-deptry"
 if [ "$MODO" = gerar ]; then
   [ -f "$SAIDA/requirements.antes.txt" ] || erro "rode primeiro sem --gerar, para fazer a triagem"
   [ -f requirements.in ] || erro "falta o requirements.in. Revise a sugestao e rode: cp triagem-deptry/requirements.in.sugerido requirements.in"
+  rm -f "${SAIDA:?}/requirements.novo.txt" "${SAIDA:?}/bloqueio.txt"
+elif [ "$MODO" = imports ] && [ -f "$SAIDA/$MARCA" ]; then
+  # Mantem a triagem anterior; so os arquivos de imports sao refeitos.
+  rm -f "${SAIDA:?}/imports-mapa.txt" "${SAIDA:?}/imports-a-revisar.txt"
 elif [ -e "$SAIDA" ]; then
   # So apaga a pasta se ela tiver sido criada por este script.
   [ -f "$SAIDA/$MARCA" ] || erro "$SAIDA ja existe e nao foi criada por este script. Renomeie-a."
@@ -267,7 +274,7 @@ def arquivos(raiz):
                    and not os.path.exists(os.path.join(pasta, s, "pyvenv.cfg"))]
         dados = 0
         for n in sorted(nomes):
-            if ARQUIVOS_IGNORADOS.match(n):
+            if ARQUIVOS_IGNORADOS.match(n) and (not n.endswith(".py") or n == "triagem_deptry.py"):
                 continue
             if os.path.splitext(n)[1].lower() in EXTENSOES_DE_DADOS:
                 dados += 1
@@ -693,7 +700,7 @@ def main():
     print(f"\n=== TRANSITIVAS: nao declare; entram ou saem com quem as exige ({len(transitivas) - len(citadas)}) ===")
     print("  " + (", ".join(t for t in transitivas if normaliza(t) not in citadas) or "-"))
     usados = sorted(declarados - {normaliza(s) for s in suspeitos})
-    print(f"\n=== IMPORTADAS NO CODIGO: declare no requirements.in ({len(usados)}) ===")
+    print(f"\n=== IMPORTADAS NO CODIGO ({len(usados)}) ===")
     print("  " + (", ".join(usados) or "-"))
     if ausentes:
         print(f"\n=== NAO INSTALADAS AQUI ({len(ausentes)}) ===\n  " + ", ".join(ausentes))
@@ -725,11 +732,25 @@ def main():
     def nota_gpu(n):
         return f"CUDA {libs_gpu[n]}" if libs_gpu.get(n) else "GPU"
 
-    vivas = {n: f for n, f in fichas.items() if n in nomes_raizes and n in vivos}
+    so_mortas = {}
+    if os.path.isfile(os.environ.get("TRIAGEM_IMPORTS", "")):
+        with open(os.environ["TRIAGEM_IMPORTS"], encoding="utf-8") as f:
+            so_mortas = json.load(f)["so_mortas"]
+
+    def so_o_import(n, onde):
+        """O unico indicio da biblioteca sao os proprios imports sem uso?"""
+        f = fichas.get(n)
+        return n in usados or (n in nomes_raizes and f["forte"] and not f["plugins"]
+                               and all(":".join(o.split(":", 2)[:2]) in onde for o in f["forte"]))
+
+    so_mortas = {n: onde for n, onde in so_mortas.items() if so_o_import(n, onde)}
+    vivas = {n: f for n, f in fichas.items() if n in nomes_raizes and n in vivos and n not in so_mortas}
     fortes = {n: nota_citada(f) for n, f in vivas.items() if f["forte"] or f["plugins"]}
-    fortes.update({n: nota_citada(f) for n, f in citadas.items()})
+    fortes.update({n: nota_citada(f) for n, f in citadas.items() if n not in so_mortas})
     grupos = [
-        ("importadas", "1. IMPORTADAS NO CODIGO: ficam", True, {n: nota_gpu(n) if n in libs_gpu else "" for n in usados}),
+        ("importadas", "1. IMPORTADAS NO CODIGO: ficam", True, {n: nota_gpu(n) if n in libs_gpu else "" for n in usados if n not in so_mortas}),
+        ("so_mortas", "1b. IMPORTADAS, MAS SEM USO: ficam ate voce tirar o import. Depois rode a triagem de novo", True,
+         {n: "sem uso em " + ", ".join(onde[:2]) + (f" e mais {len(onde) - 2}" if len(onde) > 2 else "") for n, onde in so_mortas.items()}),
         ("citadas", "2. CITADAS NO PROJETO: ficam", True, fortes),
         ("opcionais", "3. SO OPCIONAIS DE OUTRA: ficam por seguranca. Ponha # nas que voce sabe que nao usa", True,
          {n: nota_opcional(f) for n, f in vivas.items() if n not in fortes and n not in libs_gpu and not vem_por_extra(n, f)}),
@@ -742,7 +763,7 @@ def main():
     c, orig, voltam, sumidas, avulsas, divergentes, da_imagem = escreve_sugestao(
         destino, lido, grupos, {normaliza(x) for x in transitivas}, dists)
     print("\n=== SUGESTAO DE requirements.in ===")
-    print(f"  ativas: {c['importadas']} importadas + {c['citadas']} citadas + {c['opcionais']} opcionais (revise estas)"
+    print(f"  ativas: {c['importadas']} importadas" + (f" + {c['so_mortas']} importadas sem uso" if c["so_mortas"] else "") + f" + {c['citadas']} citadas + {c['opcionais']} opcionais (revise estas)"
           + (f" + {c['gpu']} de GPU sem import" if c["gpu"] else ""))
     print(f"  comentadas: {c['sem']} sem indicio")
     if orig:
@@ -760,6 +781,392 @@ def main():
 if __name__ == "__main__":
     main()
 FIM_TRIAGEM
+
+# ----------------------------------------------------------- mapa_imports.py
+cat > "$INTERNO/mapa_imports.py" <<'FIM_MAPA'
+"""Mapeia todos os imports dos .py do projeto e separa os que ninguem usa.
+
+O ruff (F401) diz o que nao e usado DENTRO de cada arquivo. Aqui isso e cruzado com
+o resto do projeto, para nao sugerir a retirada do que outro arquivo aproveita ou do
+que age so por ser importado. So le arquivos: nao apaga nem altera nada.
+"""
+import ast
+import io
+import json
+import os
+import re
+import sys
+import sysconfig
+import tokenize
+from types import SimpleNamespace
+
+import triagem_deptry as base
+
+USADO, MORTO, EXCECAO, SEM_MOTIVO = "usado", "SEM USO", "excecao", "SEM MOTIVO"
+# Importar ja faz o trabalho; o nome nunca aparece no codigo.
+AGEM_AO_IMPORTAR = {
+    "readline", "rlcompleter", "gevent", "eventlet", "mpl_toolkits", "sklearn.experimental", "tensorflow_text",
+    "intel_extension_for_pytorch", "unsloth", "pillow_heif", "pillow_avif", "scienceplots", "japanize_matplotlib",
+}
+USAM_CUDA_DO_TORCH = {"onnxruntime", "cupy", "ctranslate2", "faiss", "faster_whisper", "ctypes"}
+NAO_E_MOTIVO = re.compile(
+    r"#|\b(ruff|flake8):|\bnoqa\b(\s*:\s*[A-Z]+[0-9]+([,\s]+[A-Z]+[0-9]+)*)?|\btype:\s*ignore(\[[^\]]*\])?"
+    r"|\b(pylint|isort|pyright|mypy|fmt|yapf)\s*:\s*\S+|\bpragma:\s*no\s*cover", re.I)
+
+
+def e_padrao(topo):
+    """O modulo ja vem com o Python?"""
+    if hasattr(sys, "stdlib_module_names"):
+        return topo in sys.stdlib_module_names
+    pasta = sysconfig.get_paths()["stdlib"]  # Python 3.8 e 3.9
+    return (topo in sys.builtin_module_names or os.path.exists(os.path.join(pasta, topo + ".py"))
+            or os.path.isdir(os.path.join(pasta, topo))
+            or any(a.startswith(topo + ".") for a in os.listdir(os.path.join(pasta, "lib-dynload"))))
+
+
+class Nome:
+    """Um nome trazido por um comando de import."""
+
+    def __init__(self, comando, alias, no_try, so_tipos, bloco):
+        self.comando, self.alias, self.no_try, self.so_tipos, self.bloco = comando, alias, no_try, so_tipos, bloco
+        self.linha, self.fim = comando.lineno, getattr(comando, "end_lineno", None) or comando.lineno
+        self.estado, self.motivo, self.cuidado = USADO, "", ""
+        nome = alias.name + (f" as {alias.asname}" if alias.asname else "")
+        if isinstance(comando, ast.ImportFrom):
+            self.modulo = "." * comando.level + (comando.module or "")
+            self.completo = self.modulo + ("" if self.modulo.endswith(".") else ".") + alias.name
+            self.local, self.prefixo, self.texto = alias.asname or alias.name, f"from {self.modulo} import ", nome
+        else:
+            self.modulo = self.completo = alias.name
+            self.local, self.prefixo, self.texto = alias.asname or alias.name.split(".")[0], "import ", nome
+        self.topo = "" if self.modulo.startswith(".") else self.modulo.split(".")[0]
+
+
+def imports_por_texto(texto):
+    """Plano B para arquivo com erro de sintaxe: acha as linhas de import sem entender o codigo."""
+    achados = []
+    for i, linha in enumerate(texto.splitlines(), 1):
+        m = re.match(r"\s*(?:from\s+(\w+)[\w.]*\s+import\b|import\s+([\w., ]+))", linha)
+        if m:
+            topos = [m.group(1)] if m.group(1) else [x.strip().split(".")[0].split(" ")[0] for x in m.group(2).split(",")]
+            achados += [SimpleNamespace(topo=x, linha=i, no_try=False, so_tipos=False) for x in topos if x]
+    return achados
+
+
+class Arquivo:
+    def __init__(self, caminho, texto):
+        self.caminho, self.texto = caminho, texto
+        self.nomes, self.por_texto, self.acessos, self.argumentos, self.erro = [], [], set(), set(), ""
+        try:
+            self._visita(ast.parse(texto))
+        except (SyntaxError, ValueError, RecursionError) as e:
+            self.nomes, self.por_texto = [], imports_por_texto(texto)
+            self.erro = str(e).split("\n")[0].replace("<unknown>, ", "")
+        partes = os.path.splitext(caminho)[0].split("/")
+        self.modulo = partes[-2] if partes[-1] == "__init__" and len(partes) > 1 else partes[-1]
+
+    def _visita(self, arvore):
+        fila = [(arvore, False, False, None)]  # (no, dentro de try, dentro de if TYPE_CHECKING, comandos do bloco)
+        while fila:
+            no, no_try, so_tipos, bloco = fila.pop()
+            if isinstance(no, (ast.Import, ast.ImportFrom)):
+                self.nomes += [Nome(no, x, no_try, so_tipos, bloco) for x in no.names]
+            elif isinstance(no, ast.Constant) and isinstance(no.value, str) and len(no.value) < 500:
+                self.acessos |= set(re.findall(r"(\w+)[.:](\w+)", no.value))  # mock.patch("app.utils.pd")
+            elif isinstance(no, ast.Attribute):
+                dono = no.value.id if isinstance(no.value, ast.Name) else getattr(no.value, "attr", None)
+                self.acessos.add((dono, no.attr))
+            elif isinstance(no, ast.arg):
+                self.argumentos.add(no.arg)
+            tipos = isinstance(no, ast.If) and "TYPE_CHECKING" in ast.dump(no.test)
+            for campo, valor in ast.iter_fields(no):
+                for filho in valor if isinstance(valor, list) else [valor]:
+                    if isinstance(filho, ast.AST):
+                        fila.append((filho, no_try or isinstance(no, ast.Try), so_tipos or (tipos and campo == "body"),
+                                     valor if isinstance(valor, list) and not isinstance(no, ast.Module) else None))
+        self.nomes.sort(key=lambda n: (n.linha, n.comando.col_offset, n.comando.names.index(n.alias)))
+
+    def comentario(self, inicio, fim):
+        """Texto dos comentarios nessas linhas, sem o noqa e afins: o motivo da excecao."""
+        achados = []
+        try:
+            for t in tokenize.generate_tokens(io.StringIO(self.texto).readline):
+                if t.type == tokenize.COMMENT and inicio <= t.start[0] <= fim:
+                    achados.append(t.string)
+        except (tokenize.TokenError, IndentationError):
+            pass
+        resto = NAO_E_MOTIVO.sub(" ", " ".join(achados)).strip(" -:;,.()")
+        return resto if len(re.findall(r"[^\W\d_]", resto)) >= 3 else ""
+
+
+def importados_no_notebook(texto):
+    try:
+        codigo = "\n".join("".join(c.get("source", [])) for c in json.loads(texto).get("cells", []) if c.get("cell_type") == "code")
+    except (ValueError, AttributeError, TypeError):
+        codigo = texto.replace('"', "\n")
+    achados = set(re.findall(r"^\s*from\s+(\w+)", codigo, re.M))
+    for lista in re.findall(r"^\s*import\s+(.+)", codigo, re.M):
+        achados |= {x.strip().split(".")[0].split(" ")[0] for x in lista.split(",")}
+    return achados
+
+
+class Projeto:
+    def __init__(self, raiz, dists):
+        self.arquivos, self.ilegiveis, self.em_notebook = {}, {}, set()
+        for caminho, texto in base.arquivos(raiz):
+            if caminho.endswith(".py"):
+                self.arquivos[caminho] = Arquivo(caminho, texto)
+            elif caminho.endswith(".ipynb"):  # notebook conta como uso, mas nao entra no mapa
+                self.em_notebook |= importados_no_notebook(texto)
+        self.ilegiveis = {c: a.erro for c, a in self.arquivos.items() if a.erro}
+        self.provedores = {}
+        for n, d in dists.items():
+            for topo in base.nomes_de_import(d):
+                self.provedores.setdefault(topo, set()).add(n)
+        self.locais = set()
+        for c in self.arquivos:
+            partes = os.path.splitext(c)[0].split("/")
+            self.locais |= {("/".join(partes[:i]), p) for i, p in enumerate(partes)}
+
+    def do_projeto(self, arquivo, nome):
+        """O modulo importado e deste projeto? Na duvida entre os dois, vale o projeto."""
+        if not nome.topo:
+            return True
+        pasta = os.path.dirname(arquivo.caminho)
+        if {("", nome.topo), (pasta, nome.topo)} & self.locais:
+            return True
+        return nome.topo not in self.provedores and not e_padrao(nome.topo) and any(p == nome.topo for _, p in self.locais)
+
+    def bibliotecas(self, arquivo, nome):
+        if self.do_projeto(arquivo, nome) or e_padrao(nome.topo):
+            return set()
+        return self.provedores.get(nome.topo, set())
+
+    def origem(self, arquivo, nome):
+        if self.do_projeto(arquivo, nome):
+            return "do projeto"
+        if e_padrao(nome.topo):
+            return "padrao do Python"
+        libs = sorted(self.provedores.get(nome.topo, ()))
+        if not libs:
+            return "NAO INSTALADA"
+        return f"biblioteca {libs[0]}" if len(libs) == 1 else f"uma de {len(libs)} bibliotecas"
+
+    def indexa(self):
+        """Quem pega nomes de quem. Compara so o fim do caminho do modulo: na duvida, conta como uso."""
+        self.pegam, self.acessam = {}, {}
+        for c, a in self.arquivos.items():
+            for n in a.nomes:
+                if isinstance(n.comando, ast.ImportFrom):
+                    self.pegam.setdefault((n.modulo.split(".")[-1], n.alias.name), []).append((c, n))
+            for par in a.acessos:
+                self.acessam.setdefault(par, set()).add(c)
+
+    def outro_usa(self, arquivo, nome):
+        """(onde, usa mesmo?) de outro arquivo que pega este nome a partir daqui."""
+        pegam = [(c, n) for alvo in (nome.local, "*") for c, n in self.pegam.get((arquivo.modulo, alvo), []) if c != arquivo.caminho]
+        for c, n in pegam:
+            if n.estado != MORTO:
+                return f"{c}:{n.linha}", True
+        outros = self.acessam.get((arquivo.modulo, nome.local), set()) - {arquivo.caminho}
+        if outros:
+            return min(outros), True
+        return (f"{pegam[0][0]}:{pegam[0][1].linha}", False) if pegam else ("", False)
+
+
+def razao_para_cuidado(p, a, n):
+    """Por que este import, embora sem uso no arquivo, pode estar vivo. Vazio se nao houver razao."""
+    outro, _ = p.outro_usa(a, n)
+    if outro:
+        return f"{outro} pega '{n.local}' daqui, mas tambem nao usa: tire la primeiro"
+    if a.caminho.endswith("__init__.py"):
+        return "esta num __init__.py: pode ser a fachada do pacote. Se for, declare em __all__"
+    if n.no_try:
+        return "esta num try: pode servir so para testar se a biblioteca existe"
+    if n.local in a.argumentos and base.ARQUIVO_DE_TESTE.search(a.caminho):
+        return "e argumento de um teste: parece fixture do pytest"
+    # Se o mesmo modulo continua importado aqui, tirar este nome nao muda efeito nenhum.
+    if any(o is not n and o.estado == USADO and o.modulo == n.modulo for o in a.nomes):
+        return ""
+    if any(n.completo == x or n.completo.startswith(x + ".") for x in AGEM_AO_IMPORTAR):
+        return "costuma agir so por ser importado"
+    if n.topo == "torch" and any(o.topo in USAM_CUDA_DO_TORCH for o in a.nomes):
+        return "pode estar aqui para carregar o CUDA antes de outra biblioteca"
+    if p.do_projeto(a, n):
+        return "e um modulo do seu projeto: tire so se ele nao registra nem executa nada ao ser importado"
+    return ""
+
+
+def analisa(raiz, dists, com_noqa, sem_noqa):
+    """com_noqa: achados do ruff respeitando os noqa. sem_noqa: ignorando-os."""
+    p = Projeto(raiz, dists)
+
+    def marca(achados, estado):
+        for d in achados:
+            c = os.path.relpath(d["filename"], os.path.realpath(raiz)).replace(os.sep, "/")
+            a, linha = p.arquivos.get(c), d["location"]["row"]
+            if d["code"] != "F401":
+                p.ilegiveis.setdefault(c, d["message"])
+                continue
+            m = re.search(r"`([^`]+)`", d["message"])
+            completo = re.sub(r" as \w+$", "", m.group(1)) if m else ""
+            for n in a.nomes if a else []:
+                if n.estado == USADO and n.completo == completo and n.linha <= linha <= n.fim:
+                    n.estado = estado
+                    if estado == SEM_MOTIVO:
+                        n.motivo = a.comentario(n.linha, n.fim)
+                        n.estado = EXCECAO if n.motivo else SEM_MOTIVO
+                    break
+
+    marca(com_noqa, MORTO)
+    marca(sem_noqa, SEM_MOTIVO)  # so sobram os que um noqa escondia
+    p.indexa()
+    mudou = True
+    while mudou:  # a.py pega de b.py, que pega de c.py
+        mudou = False
+        for a in p.arquivos.values():
+            for n in a.nomes:
+                if n.estado == MORTO:
+                    onde, usa = p.outro_usa(a, n)
+                    if usa:
+                        n.estado, n.motivo, mudou = USADO, f"por {onde}", True
+    for a in p.arquivos.values():
+        for n in a.nomes:
+            if n.estado == MORTO:
+                n.cuidado = razao_para_cuidado(p, a, n)
+    p.uso = {}  # biblioteca -> {"vivos": [...], "mortos": [...]}
+    for c, a in p.arquivos.items():
+        for n in a.por_texto:  # arquivo ilegivel: na duvida, conta como uso
+            for b in p.bibliotecas(a, n):
+                p.uso.setdefault(b, {"vivos": [], "mortos": []})["vivos"].append(f"{c}:{n.linha}")
+        for n in a.nomes:
+            for b in p.bibliotecas(a, n):
+                p.uso.setdefault(b, {"vivos": [], "mortos": []})["mortos" if n.estado == MORTO else "vivos"].append(f"{c}:{n.linha}")
+    for b, u in p.uso.items():
+        if any(b in p.provedores.get(t, ()) for t in p.em_notebook):
+            u["vivos"].append("notebook")
+    # Importadas, mas sem uso: todo import delas esta morto.
+    p.so_mortas = {b: u["mortos"] for b, u in p.uso.items() if u["mortos"] and not u["vivos"]}
+    return p
+
+
+def escreve_mapa(p, destino):
+    s = ["MAPA DE IMPORTS: todos os import e from dos arquivos .py", ""]
+    for c, a in sorted(p.arquivos.items()):
+        if not a.nomes:
+            continue
+        s.append(c)
+        s += [f"  linha {n.linha:<5} {n.estado:<10}  {n.prefixo + n.texto:<50}  {p.origem(a, n)}" + (f"  ({n.motivo})" if n.motivo else "") for n in a.nomes]
+        s.append("")
+    s += ["POR BIBLIOTECA (vezes em que e importada)", ""]
+    for b, u in sorted(p.uso.items()):
+        s.append(f"  {b:<30} {len(u['vivos']):>4} em uso, {len(u['mortos']):>4} sem uso" + ("   <- so imports sem uso" if b in p.so_mortas else ""))
+    with open(destino, "w", encoding="utf-8") as f:
+        f.write("\n".join(s) + "\n")
+
+
+def escreve_tarefas(p, destino):
+    """Lista de tarefas, por arquivo e linha. Devolve (para tirar, para conferir, sem motivo)."""
+    tirar, conferir, conta = [], [], {"tirar": 0, "conferir": 0}
+    for c, a in sorted(p.arquivos.items()):
+        grupos = {}
+        # Comandos de import em que nenhum nome e usado: podem sair inteiros.
+        inteiros = {id(n.comando) for n in a.nomes} - {id(n.comando) for n in a.nomes if n.estado != MORTO}
+        for n in a.nomes:
+            if n.estado == MORTO:
+                grupos.setdefault((n.linha, id(n.comando), n.cuidado), []).append(n)
+        for lista, com_cuidado in ((tirar, False), (conferir, True)):
+            linhas = []
+            for (linha, _, cuidado), nomes in sorted(grupos.items(), key=lambda x: x[0][0]):
+                if bool(cuidado) != com_cuidado:
+                    continue
+                conta["conferir" if com_cuidado else "tirar"] += len(nomes)
+                todos = [n for n in a.nomes if n.comando is nomes[0].comando]
+                linhas.append(f"  [ ] linha {linha}: {nomes[0].prefixo}{', '.join(n.texto for n in todos)}")
+                if len(nomes) < len(todos):
+                    linhas.append(f"        tire so: {', '.join(n.texto for n in nomes)}")
+                elif nomes[0].bloco and all(id(x) in inteiros for x in nomes[0].bloco):
+                    linhas.append("        o bloco fica vazio e o arquivo quebra: ponha um pass no lugar")
+                if cuidado:
+                    linhas.append(f"        por que conferir: {cuidado}")
+                presas = sorted({b for n in nomes for b in p.bibliotecas(a, n) if b in p.so_mortas})
+                if presas:
+                    linhas.append(f"        nada mais no projeto usa: {', '.join(presas)}")
+            if linhas:
+                lista += [c] + linhas + [""]
+    sem_motivo = [f"  [ ] {c}, linha {n.linha}: {n.prefixo}{n.texto}" for c, a in sorted(p.arquivos.items()) for n in a.nomes if n.estado == SEM_MOTIVO]
+    s = []
+    if tirar:
+        s += [f"=== 1. SEM USO: comente, teste o sistema e depois apague ({conta['tirar']}) ===", ""] + tirar
+    if conferir:
+        s += [f"=== 2. SEM USO NO ARQUIVO, MAS PODE ESTAR VIVO: confira antes ({conta['conferir']}) ===", ""] + conferir
+    if sem_motivo:
+        s += [f"=== 3. EXCECOES SEM MOTIVO: escreva o motivo depois do noqa ({len(sem_motivo)}) ===",
+              "  Exemplo: import x  # noqa: F401  # registra os modelos", ""] + sem_motivo + [""]
+    if p.ilegiveis:
+        s += [f"=== ARQUIVOS COM ERRO DE SINTAXE: conserte antes de seguir ({len(p.ilegiveis)}) ===",
+              "  Se voce acabou de comentar um import, o bloco pode ter ficado vazio: ponha um pass no lugar.", ""]
+        s += [f"  {c}: {m}" for c, m in sorted(p.ilegiveis.items())] + [""]
+    if p.so_mortas:
+        s += [f"=== BIBLIOTECAS IMPORTADAS, MAS SEM USO ({len(p.so_mortas)}) ===", "  " + ", ".join(sorted(p.so_mortas)), ""]
+    if not (tirar or conferir or sem_motivo or p.ilegiveis):
+        s = ["Nenhum import sem uso pendente. Pode seguir para a triagem.", ""] + s
+    with open(destino, "w", encoding="utf-8") as f:
+        f.write("\n".join(s))
+    return conta["tirar"], conta["conferir"], len(sem_motivo)
+
+
+def confere_lista(p, novo, da_imagem):
+    """Bibliotecas fora da lista final que algum .py ainda importa: (quebram, so avisam)."""
+    presentes = base.le_requisitos(novo) | {base.normaliza(x) for x in da_imagem} | base.SEM_ANALISE
+    quebram, avisam = {}, {}
+    for c, a in p.arquivos.items():
+        for n in a.nomes + a.por_texto:
+            libs = p.bibliotecas(a, n)
+            if not libs or libs & presentes or n.so_tipos:
+                continue
+            leve = n.no_try or base.ARQUIVO_DE_TESTE.search(c)
+            (avisam if leve else quebram).setdefault("/".join(sorted(libs)), []).append(f"{c}:{n.linha}")
+    return quebram, avisam
+
+
+def main():
+    modo, raiz, saida, interno = sys.argv[1:5]
+    achados = []
+    for arquivo in ("ruff.json", "ruff-sem-noqa.json"):
+        with open(os.path.join(interno, arquivo), encoding="utf-8") as f:
+            achados.append(json.load(f))
+    p = analisa(raiz, base.instalados(), *achados)
+    if modo == "gerar":
+        novo, da_imagem = os.path.join(interno, "novo.txt"), open(os.path.join(interno, "imagem-base.txt"), encoding="utf-8").read().split()
+        quebram, avisam = confere_lista(p, novo, da_imagem)
+        pendentes = sum(n.estado == MORTO for a in p.arquivos.values() for n in a.nomes)
+        with open(os.path.join(interno, "avisos.txt"), "w", encoding="utf-8") as f:
+            if pendentes:
+                f.write(f"ATENCAO: ainda ha {pendentes} import(s) sem uso. As bibliotecas deles ficaram na lista. Veja com --imports.\n")
+            if p.ilegiveis:
+                f.write(f"ATENCAO: {len(p.ilegiveis)} arquivo(s) .py com erro de sintaxe: {', '.join(sorted(p.ilegiveis)[:5])}\n")
+            for b, onde in sorted(avisam.items()):
+                f.write(f"ATENCAO: {b} saiu, mas ainda aparece em teste ou dentro de um try: {', '.join(onde[:3])}\n")
+        if quebram:
+            with open(os.path.join(saida, "bloqueio.txt"), "w", encoding="utf-8") as f:
+                for b, onde in sorted(quebram.items()):
+                    f.write(f"  {b}: importada em {', '.join(onde[:5])}" + (f" e mais {len(onde) - 5}" if len(onde) > 5 else "") + "\n")
+        return
+    escreve_mapa(p, os.path.join(saida, "imports-mapa.txt"))
+    tirar, conferir, sem_motivo = escreve_tarefas(p, os.path.join(saida, "imports-a-revisar.txt"))
+    total = sum(len(a.nomes) for a in p.arquivos.values())
+    with open(os.path.join(interno, "imports.json"), "w", encoding="utf-8") as f:
+        json.dump({"so_mortas": p.so_mortas, "pendentes": tirar + conferir + len(p.ilegiveis)}, f)
+    with open(os.path.join(interno, "resumo-imports.txt"), "w", encoding="utf-8") as f:
+        f.write(f"{total} imports em {sum(bool(a.nomes) for a in p.arquivos.values())} arquivos .py: "
+                f"{tirar} sem uso, {conferir} para conferir, {sem_motivo} excecao(oes) sem motivo"
+                + (f", {len(p.ilegiveis)} arquivo(s) com erro de sintaxe" if p.ilegiveis else "") + "\n")
+
+
+if __name__ == "__main__":
+    main()
+FIM_MAPA
 
 # ---------------------------------------------------------------- dentro.sh
 # Roda no ambiente analisado. E sh puro, porque a imagem pode nao ter bash.
@@ -806,9 +1213,29 @@ instala() {  # instala numa pasta separada, sem tocar no ambiente analisado
 
 echo "==> Ambiente: $("$PY" -c 'import sys; print(sys.prefix, "| Python", sys.version.split()[0])')"
 
+mapeia_imports() {  # $1: imports ou gerar
+  versao=$("$PY" -c 'import sys; print("py3%d" % min(sys.version_info[1], 14))')
+  set -- "$1" check --select F401 --isolated --no-cache --no-respect-gitignore --target-version "$versao" \
+    --output-format json --extend-exclude triagem-deptry --extend-exclude triagem_deptry.py --extend-exclude '*.ipynb' .
+  alvo=$1; shift
+  "$FERR/bin/ruff" "$@" > "$INT/ruff.json" 2> "$INT/ruff.log" || true
+  "$FERR/bin/ruff" "$@" --ignore-noqa > "$INT/ruff-sem-noqa.json" 2>> "$INT/ruff.log" || true
+  if ! [ -s "$INT/ruff.json" ]; then tail -n 5 "$INT/ruff.log" >&2; falha "o ruff nao terminou."; fi
+  TRIAGEM_FERRAMENTAS="$FERR" "$PY" "$INT/mapa_imports.py" "$alvo" . "$OUT" "$INT"
+}
+
+if [ "$MODO" = imports ]; then
+  echo "==> Baixando ruff para uma pasta temporaria"
+  instala ruff
+  cd "$PROJ"
+  echo "==> Mapeando os imports dos arquivos .py"
+  mapeia_imports imports
+  exit 0
+fi
+
 if [ "$MODO" = gerar ]; then
-  echo "==> Baixando uv para uma pasta temporaria"
-  instala uv
+  echo "==> Baixando uv e ruff para uma pasta temporaria"
+  instala uv ruff
   if [ -n "${PIP_INDEX_URL:-}" ]; then export UV_DEFAULT_INDEX="$PIP_INDEX_URL"; fi
   if [ -n "${PIP_EXTRA_INDEX_URL:-}" ]; then export UV_EXTRA_INDEX_URL="$PIP_EXTRA_INDEX_URL"; fi
   export UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never UV_CUSTOM_COMPILE_COMMAND="triagem_deptry.sh --gerar"
@@ -823,7 +1250,10 @@ if [ "$MODO" = gerar ]; then
   cd "$PROJ"
   echo "==> Compilando requirements.in"
   "$FERR/bin/uv" pip compile -q --python "$PY" "$@" requirements.in \
-    -c "$OUT/requirements.antes.txt" -o "$OUT/requirements.novo.txt" > /dev/null || falha "o uv nao conseguiu montar a lista (mensagem acima)."
+    -c "$OUT/requirements.antes.txt" -o "$INT/novo.txt" > /dev/null || falha "o uv nao conseguiu montar a lista (mensagem acima)."
+  echo "==> Conferindo se algum .py ainda importa o que saiu"
+  mapeia_imports gerar
+  if ! [ -f "$OUT/bloqueio.txt" ]; then cp "$INT/novo.txt" "$OUT/requirements.novo.txt"; fi
   exit 0
 fi
 
@@ -836,10 +1266,8 @@ echo "==> Baixando deptry e ruff para uma pasta temporaria"
 instala deptry ruff
 
 cd "$PROJ"
-echo "==> Procurando imports mortos"
-"$FERR/bin/ruff" check --select F401 --isolated --no-cache --output-format concise \
-  --per-file-ignores '**/__init__.py:F401' --extend-exclude triagem-deptry . \
-  > "$OUT/imports-mortos.txt" 2>&1 || true
+echo "==> Mapeando os imports dos arquivos .py"
+mapeia_imports imports
 
 echo "==> Rodando o deptry"
 # Configuracao neutra: um pyproject com [project] faria o deptry ignorar a lista.
@@ -848,7 +1276,7 @@ echo "==> Rodando o deptry"
 printf '[tool.deptry]\nignore_notebooks = false\n' > "$INT/neutro.toml"
 PYTHONPATH="$FERR${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m deptry . --no-ansi \
   --config "$INT/neutro.toml" --requirements-files "$INT/lista.txt" \
-  --extend-exclude '(^|.*/)(site-packages|dist-packages|node_modules|triagem-deptry)/.*' \
+  --extend-exclude '(^|.*/)(site-packages|dist-packages|node_modules|triagem-deptry)/.*|(^|.*/)triagem_deptry\.py' \
   > "$OUT/deptry-antes.txt" 2>&1 || true
 if ! grep -qE '^(Found [0-9]+ dependency issue|Success!)' "$OUT/deptry-antes.txt"; then
   tail -n 5 "$OUT/deptry-antes.txt" >&2
@@ -857,10 +1285,10 @@ fi
 
 echo "==> Cruzando com o projeto"
 TRIAGEM_FERRAMENTAS="$FERR" TRIAGEM_LISTA="$INT/lista.txt" TRIAGEM_REQUISITOS="$REQ" \
-  TRIAGEM_SUGESTAO="$OUT/requirements.in.sugerido" "$PY" "$INT/triagem_deptry.py" "$OUT/deptry-antes.txt" . > "$OUT/triagem.txt"
-mortos=$(grep -c ' F401 ' "$OUT/imports-mortos.txt" || true)
-if [ "$mortos" -gt 0 ]; then
-  printf '\nATENCAO: %s import(s) morto(s) em imports-mortos.txt. Eles escondem sobras: confira, apague\ne rode de novo. Nao apague os que tem efeito so por serem importados (ex.: import torch, que carrega o CUDA).\n' "$mortos" >> "$OUT/triagem.txt"
+  TRIAGEM_IMPORTS="$INT/imports.json" TRIAGEM_SUGESTAO="$OUT/requirements.in.sugerido" "$PY" "$INT/triagem_deptry.py" "$OUT/deptry-antes.txt" . > "$OUT/triagem.txt"
+if ! grep -q '"pendentes": 0' "$INT/imports.json"; then
+  printf '\nATENCAO: %sEles escondem sobras: resolva primeiro o imports-a-revisar.txt e rode a triagem de novo.\n' "$(cat "$INT/resumo-imports.txt")
+" >> "$OUT/triagem.txt"
 fi
 FIM_DENTRO
 
@@ -887,7 +1315,7 @@ else
   fi
   chmod 755 "$SAIDA" "$INTERNO"
   # Se a imagem usa um usuario comum, os arquivos nasceram com o dono dele.
-  for f in "$SAIDA"/*.txt "$SAIDA"/*.sugerido; do cp "$f" "$f.novo" && mv -f "$f.novo" "$f"; done
+  for f in "$SAIDA"/*.txt "$SAIDA"/*.sugerido; do [ -f "$f" ] || continue; cp "$f" "$f.novo" && mv -f "$f.novo" "$f"; done
 
   # Pacotes instalados a mao no container em uso nao existem na imagem.
   CID=""
@@ -899,7 +1327,28 @@ else
     fi
   fi
 fi
+RESUMO=$(cat "$INTERNO/resumo-imports.txt" 2>/dev/null || true); AVISOS=$(cat "$INTERNO/avisos.txt" 2>/dev/null || true)
 rm -rf "${SAIDA:?}/interno"
+
+if [ "$MODO" = imports ]; then
+  printf '\n%s\n\n' "$RESUMO"
+  head -n 120 "$SAIDA/imports-a-revisar.txt"
+  if [ "$(wc -l < "$SAIDA/imports-a-revisar.txt")" -gt 120 ]; then printf '... a lista continua no arquivo\n'; fi
+  printf '\nTarefas:       %s\nMapa completo: %s\n' "$SAIDA/imports-a-revisar.txt" "$SAIDA/imports-mapa.txt"
+  if grep -q '^Nenhum import sem uso pendente' "$SAIDA/imports-a-revisar.txt"; then printf 'Proximo passo: rode este script de novo, sem --imports, para a triagem.\n'
+  else printf 'Nada foi alterado. Resolva a lista, teste o sistema e rode de novo com --imports.\n'; fi
+  exit 0
+fi
+
+if [ "$MODO" = gerar ] && [ -f "$SAIDA/bloqueio.txt" ]; then
+  printf '\nBLOQUEADO: estas bibliotecas sairam do requirements.in, mas o codigo ainda as importa.\nO sistema pararia com ModuleNotFoundError:\n\n' >&2
+  cat "$SAIDA/bloqueio.txt" >&2
+  printf '\nPara cada uma, escolha:\n' >&2
+  printf '  - tire o import do codigo e rode --gerar de novo; ou\n' >&2
+  printf '  - devolva a biblioteca ao requirements.in; ou\n' >&2
+  printf '  - se ela vem do Dockerfile ou da imagem base, acrescente ao requirements.in a linha:  #imagem-base: NOME\n' >&2
+  exit 1
+fi
 
 if [ "$MODO" = gerar ]; then
   nomes() { grep -oE '^[A-Za-z0-9][A-Za-z0-9._-]*==[^ ;]+' "$1" | awk -F== '{gsub(/[-_.]+/,"-",$1); print tolower($1) "==" $2}' | LC_ALL=C sort -u; }
@@ -916,6 +1365,7 @@ if [ "$MODO" = gerar ]; then
   if [ -n "$BASE" ]; then printf 'Ficam por conta da imagem base, fora da lista: %s\n' "$(paste -sd' ' <<<"$BASE")"; fi
   GPU=$(grep -E '^(nvidia|cuda|cupy|torch|torchvision|torchaudio|triton)(-|$)|-(cu[0-9]+|cuda[0-9]*x?|gpu)$' <<<"$SAEM" | paste -sd' ' || true)
   if [ -n "$GPU" ]; then printf 'ATENCAO, saem bibliotecas de GPU: %s\n  Confirme que nenhuma outra as usa: sem elas, algumas passam a rodar em CPU sem avisar.\n' "$GPU"; fi
+  if [ -n "$AVISOS" ]; then printf '%s\n' "$AVISOS"; fi
   printf '\nSeu requirements.txt NAO foi alterado. Se estiver de acordo:\n'
   printf '  cp triagem-deptry/requirements.novo.txt %s\n' "${REQUISITOS:-requirements.txt}"
   exit 0
