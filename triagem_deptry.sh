@@ -3,6 +3,7 @@
 #
 #   Com Docker Compose:  ./triagem_deptry.sh --servico app
 #   Sem Docker (venv):   ./triagem_deptry.sh --python .venv/bin/python
+#   Depois de revisar:   repita o mesmo comando com --gerar no fim
 #
 # So inspeciona: monta o projeto como somente leitura no container e nao altera
 # o codigo, a imagem, o ambiente nem o requirements. Tudo fica em triagem-deptry/.
@@ -15,6 +16,8 @@ Uso: triagem_deptry.sh (--servico NOME | --python CAMINHO) [opcoes]
   --servico NOME     servico do docker compose a analisar
   --python CAMINHO   Python do ambiente. Sozinho: analisa um venv, sem Docker.
                      Com --servico: caminho do Python dentro do container.
+  --gerar            monta a lista final a partir do requirements.in que voce revisou
+  --requisitos ARQ   requirements original, dentro do projeto (padrao: requirements.txt)
   --projeto PASTA    pasta do projeto (padrao: a atual)
   --ca ARQUIVO       certificado da empresa, se a rede inspeciona HTTPS
   -h, --help         mostra esta ajuda
@@ -23,16 +26,18 @@ FIM
 erro() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
 passo() { printf '==> %s\n' "$*"; }
 
-SERVICO="" PYTHON="" PROJETO="." CA=""
+SERVICO="" PYTHON="" PROJETO="." CA="" REQUISITOS="" MODO=triar
 while [ $# -gt 0 ]; do
   case "$1" in
-    --servico|--python|--projeto|--ca)
+    --servico|--python|--projeto|--ca|--requisitos)
       [ $# -ge 2 ] || erro "faltou o valor de $1"
       case "$1" in
         --servico) SERVICO=$2 ;; --python) PYTHON=$2 ;;
         --projeto) PROJETO=$2 ;; --ca) CA=$2 ;;
+        --requisitos) REQUISITOS=$2 ;;
       esac
       shift 2 ;;
+    --gerar) MODO=gerar; shift ;;
     -h|--help) ajuda; exit 0 ;;
     *) ajuda >&2; erro "opcao desconhecida: $1" ;;
   esac
@@ -51,6 +56,13 @@ fi
 PROJETO=$(realpath "$PROJETO")
 [ "$PROJETO" != / ] || erro "a pasta do projeto nao pode ser a raiz do sistema"
 cd "$PROJETO"
+if [ -n "$REQUISITOS" ]; then
+  [ -f "$REQUISITOS" ] || erro "nao encontrei $REQUISITOS em $PROJETO"
+  # Relativo ao projeto, porque dentro do container ele fica em outra pasta.
+  REQUISITOS=$(realpath --relative-to="$PROJETO" "$REQUISITOS")
+  case "$REQUISITOS" in ../*) erro "--requisitos precisa estar dentro do projeto" ;; esac
+elif [ -f requirements.txt ]; then REQUISITOS=requirements.txt
+fi
 
 COMPOSE=()
 if [ -n "$SERVICO" ] || [ -z "$PYTHON" ]; then
@@ -69,7 +81,10 @@ fi
 SAIDA="$PROJETO/triagem-deptry"
 INTERNO="$SAIDA/interno"
 MARCA=".criada-por-triagem-deptry"
-if [ -e "$SAIDA" ]; then
+if [ "$MODO" = gerar ]; then
+  [ -f "$SAIDA/requirements.antes.txt" ] || erro "rode primeiro sem --gerar, para fazer a triagem"
+  [ -f requirements.in ] || erro "falta o requirements.in. Revise a sugestao e rode: cp triagem-deptry/requirements.in.sugerido requirements.in"
+elif [ -e "$SAIDA" ]; then
   # So apaga a pasta se ela tiver sido criada por este script.
   [ -f "$SAIDA/$MARCA" ] || erro "$SAIDA ja existe e nao foi criada por este script. Renomeie-a."
   rm -rf "${SAIDA:?}" || erro "nao consegui limpar $SAIDA (de outro usuario?)"
@@ -142,9 +157,12 @@ MAX_BYTES_LIDOS = 200_000_000
 EXTRA_DE_DESENVOLVIMENTO = re.compile(
     r"(^|[-_.])(dev|develop|development|tests?|testing|docs?|documentation|lint|linting|quality|"
     r"typing|types|mypy|style|benchmarks?|ci|build|release|examples?|tutorials?|check|cover|enabler)([-_.]|$)", re.I)
+SEM_ANALISE = {"pip", "setuptools", "wheel", "distribute"}
 FERRAMENTAS = {"deptry", "ruff", "uv", "requirements-parser"}
 GRUPOS_DE_COMANDO = {"console_scripts", "gui_scripts"}
-NOMES_GENERICOS = {"test", "tests", "docs", "doc", "examples", "example", "src", "scripts", "benchmarks", "tools"}
+ARQUIVO_DE_TESTE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py|conftest\.py|[^/]*_test\.py)")
+NOMES_GENERICOS = {"test", "tests", "docs", "doc", "examples", "example", "src", "scripts", "benchmarks", "tools",
+                   "requirements", "config", "utils", "common", "core", "data", "models", "app", "setup", "version"}
 MAX_OCORRENCIAS = 4
 
 
@@ -261,15 +279,110 @@ def ocorrencias(termos, textos):
     return forte, fraca
 
 
+def le_original(caminho, visitados=None):
+    """Le o requirements original e devolve (opcoes, itens, avulsas, extras).
+
+    itens: nome normalizado -> linha para o .in, com extras, faixas de versao,
+    URL e condicoes. So a trava '==' sai: quem trava versao e a compilacao.
+    """
+    opcoes, itens, avulsas, extras = [], {}, [], {}
+    visitados = visitados if visitados is not None else set()
+    real = os.path.realpath(caminho)
+    if real in visitados or not os.path.isfile(caminho):
+        return opcoes, itens, avulsas, extras
+    visitados.add(real)
+    texto = open(caminho, encoding="utf-8-sig", errors="replace").read()
+    for linha in re.sub(r"\\\r?\n", " ", texto).splitlines():
+        linha = re.sub(r"(^|\s)#.*$", "", linha).strip()
+        linha = re.sub(r"\s--hash[= ]\S+", "", linha).strip()
+        if not linha:
+            continue
+        m = re.match(r"(?:-r|--requirement)[ =]?\s*(\S+)", linha)
+        if m:
+            o, i, a, e = le_original(os.path.join(os.path.dirname(caminho), m.group(1)), visitados)
+            opcoes += [x for x in o if x not in opcoes]
+            itens = {**i, **itens}
+            avulsas += a
+            extras = {**e, **extras}
+        elif re.match(r"(-i|--index-url|--extra-index-url|-f|--find-links)\b", linha):
+            if linha not in opcoes:
+                opcoes.append(linha)
+        elif linha.startswith("-e") or linha.startswith("--editable"):
+            avulsas.append(linha)
+        elif linha.startswith("-"):
+            continue  # demais opcoes (ex.: -c, --trusted-host) nao vao para o .in
+        else:
+            try:
+                r = Requirement(linha)
+            except InvalidRequirement:
+                avulsas.append(linha)  # caminho local ou URL direta
+                continue
+            nova = r.name + (f"[{','.join(sorted(r.extras))}]" if r.extras else "")
+            faixas = ",".join(sorted(str(e) for e in r.specifier if e.operator not in ("==", "===") or str(e).endswith(".*")))
+            nova += f" @ {r.url}" if r.url else faixas
+            nova += f" ; {r.marker}" if r.marker else ""
+            itens[normaliza(r.name)] = nova
+            extras[normaliza(r.name)] = {normaliza(e) for e in r.extras}
+    return opcoes, itens, avulsas, extras
+
+
+def escreve_sugestao(destino, lido, grupos, transitivas, dists):
+    """Escreve o requirements.in sugerido. Linha com '# ' na frente = fica de fora."""
+    opcoes, itens, avulsas, _ = lido
+    tem_original = bool(itens)
+
+    def linha(n, nota=""):
+        texto = itens.get(n) or (dists[n].metadata["Name"] if n in dists else n)
+        if tem_original and n not in itens:
+            nota = (nota + "; " if nota else "") + "nao estava no requirements.txt"
+        return texto, nota
+
+    saida = [
+        "# Sugestao gerada por triagem_deptry.sh. Revise so os grupos 3 e 4.",
+        "# Linha ativa = fica.  Linha com '# ' na frente = sai.",
+        "# As versoes de hoje sao mantidas na compilacao, pelo requirements.antes.txt.",
+    ]
+    if opcoes:
+        saida += ["", "# Indices de pacotes, copiados do original"] + opcoes
+    if avulsas:
+        saida += ["", "# Instaladas por caminho ou URL: copiadas do original, sem analise"] + avulsas
+    contagem = {}
+    de_fora = []
+    for chave, titulo, ativa, nomes in grupos:
+        if not ativa and tem_original:  # so faz sentido tirar o que estava la
+            de_fora += [n for n in nomes if n not in itens]
+            nomes = {n: v for n, v in nomes.items() if n in itens}
+        contagem[chave] = len(nomes)
+        if not nomes:
+            continue
+        saida += ["", f"# --- {titulo}"]
+        largura = min(40, max(len(linha(n)[0]) for n in nomes))
+        for n in sorted(nomes):
+            texto, nota = linha(n, nomes[n])
+            saida.append(("" if ativa else "# ") + (f"{texto:<{largura}}  # {nota}" if nota else texto))
+    cobertos = set().union(*(set(nomes) for _, _, _, nomes in grupos)) if grupos else set()
+    voltam = sorted(n for n in itens if n not in cobertos and n in transitivas)
+    sumidas = sorted(n for n in itens if n not in cobertos and n not in transitivas and n not in SEM_ANALISE)
+    if voltam:
+        saida += ["", f"# {len(voltam)} do original sao dependencias de outras: voltam sozinhas na compilacao, se preciso."]
+    if de_fora:
+        saida += ["", f"# {len(de_fora)} sem indicio nunca estiveram no original (vem do Dockerfile, da imagem base ou de instalacao manual):",
+                  "#   " + ", ".join(sorted(de_fora))]
+    if sumidas:
+        saida += ["", "# --- ESTAVAM NO ORIGINAL, MAS NAO ESTAO INSTALADAS neste ambiente. Tire o # se precisar"]
+        saida += [f"# {itens[n]}" for n in sumidas]
+    with open(destino, "w", encoding="utf-8") as f:
+        f.write("\n".join(saida) + "\n")
+    return contagem, len(itens), len(voltam), len(sumidas), len(avulsas)
+
+
 def main():
     saida = sys.argv[1] if len(sys.argv) > 1 else "deptry-antes.txt"
     raiz = sys.argv[2] if len(sys.argv) > 2 else "."
     if not os.path.isfile(saida):
         sys.exit(f"Nao encontrei '{saida}' em {os.getcwd()}. Rode o deptry antes, nesta mesma pasta.")
     suspeitos, arq_req = le_suspeitos(saida)
-    if not suspeitos:
-        print("O deptry nao apontou nenhuma biblioteca sem uso (DEP002). Nada a investigar.")
-        return
+    arq_req = arq_req or os.environ.get("TRIAGEM_LISTA")
 
     dists = instalados()
     declarados = le_requisitos(arq_req) or (set(dists) - FERRAMENTAS)
@@ -381,6 +494,53 @@ def main():
     if ausentes:
         print(f"\n=== NAO INSTALADAS AQUI ({len(ausentes)}) ===\n  " + ", ".join(ausentes))
 
+    destino = os.environ.get("TRIAGEM_SUGESTAO")
+    if not destino:
+        return
+
+    original = os.environ.get("TRIAGEM_REQUISITOS")
+    lido = le_original(original) if original else ([], {}, [], {})
+    _, itens, _, extras_pedidos = lido
+
+    def vem_por_extra(n, f):
+        """Ex.: uvloop, quando o original pede uvicorn[standard]."""
+        return n not in itens and any({normaliza(e) for e in ex} & extras_pedidos.get(p, set()) for p, ex in f["opc"].items())
+
+    def nota_citada(f):
+        locais = [":".join(o.split(":", 2)[:2]) for o in f["forte"]]
+        # O indicio mais util primeiro: codigo e execucao antes de configuracao.
+        locais.sort(key=lambda x: not re.search(r"(\.py|\.sh|Dockerfile[^/]*|compose[^/]*\.ya?ml):", x))
+        if locais and all(ARQUIVO_DE_TESTE.search(x) for x in locais):
+            return f"so em testes ({locais[0]}): considere requirements-dev.in"
+        fora = next((x for x in locais if not ARQUIVO_DE_TESTE.search(x)), None)
+        return f"citada em {fora}" if fora else f"registra plugin em {', '.join(f['plugins'][:2])}"
+
+    def nota_opcional(f):
+        return "opcional de " + ", ".join(sorted(p for p in f["opc"] if p in vivos)[:3])
+
+    vivas = {n: f for n, f in fichas.items() if n in nomes_raizes and n in vivos}
+    fortes = {n: nota_citada(f) for n, f in vivas.items() if f["forte"] or f["plugins"]}
+    fortes.update({n: nota_citada(f) for n, f in citadas.items()})
+    grupos = [
+        ("importadas", "1. IMPORTADAS NO CODIGO: ficam", True, {n: "" for n in usados}),
+        ("citadas", "2. CITADAS NO PROJETO: ficam", True, fortes),
+        ("opcionais", "3. SO OPCIONAIS DE OUTRA: ficam por seguranca. Ponha # nas que voce sabe que nao usa", True,
+         {n: nota_opcional(f) for n, f in vivas.items() if n not in fortes and not vem_por_extra(n, f)}),
+        ("sem", "4. SEM INDICIO: fora. Tire o # das que quiser manter", False,
+         {n: "" for n in fichas if n in nomes_raizes and n not in vivos}),
+    ]
+    c, orig, voltam, sumidas, avulsas = escreve_sugestao(
+        destino, lido, grupos, {normaliza(x) for x in transitivas}, dists)
+    print("\n=== SUGESTAO DE requirements.in ===")
+    print(f"  ativas: {c['importadas']} importadas + {c['citadas']} citadas + {c['opcionais']} opcionais (revise estas)")
+    print(f"  comentadas: {c['sem']} sem indicio")
+    if orig:
+        print(f"  o requirements original tinha {orig} pacotes; {voltam} sao dependencias de outras e {sumidas} nao estao instalados")
+    else:
+        print("  ATENCAO: requirements original nao encontrado; extras como [standard] nao foram recuperados. Use --requisitos ARQUIVO.")
+    if avulsas:
+        print(f"  {avulsas} instalada(s) por caminho ou URL foram copiadas sem analise")
+
 
 if __name__ == "__main__":
     main()
@@ -391,7 +551,7 @@ FIM_TRIAGEM
 cat > "$INTERNO/dentro.sh" <<'FIM_DENTRO'
 #!/bin/sh
 set -eu
-PROJ=${1:?}; OUT=${2:?}; PY=${3:-}; DONO=${4:-}
+PROJ=${1:?}; OUT=${2:?}; PY=${3:-}; DONO=${4:-}; REQ=${5:-}; MODO=${6:-triar}
 INT="$OUT/interno"; FERR="$INT/ferramentas"
 falha() { echo "ERRO: $*" >&2; exit 1; }
 limpa() {
@@ -415,24 +575,48 @@ export TMPDIR="$INT/temporarios" PIP_NO_CACHE_DIR=1 PIP_USER=0 PIP_REQUIRE_VIRTU
 export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore PIP_NO_INPUT=1
 if [ -f "$INT/ca.crt" ]; then export PIP_CERT="$INT/ca.crt" SSL_CERT_FILE="$INT/ca.crt" REQUESTS_CA_BUNDLE="$INT/ca.crt"; fi
 
+instala() {  # instala numa pasta separada, sem tocar no ambiente analisado
+  if "$PY" -m pip --version >/dev/null 2>&1; then
+    "$PY" -m pip install -q --target "$FERR" "$@" > "$INT/instalacao.log" 2>&1 || true
+  elif command -v uv >/dev/null 2>&1; then
+    uv pip install -q --python "$PY" --target "$FERR" "$@" > "$INT/instalacao.log" 2>&1 || true
+  elif "$PY" -m venv "$INT/temporarios/venv" > "$INT/instalacao.log" 2>&1; then
+    "$INT/temporarios/venv/bin/python" -m pip install -q --target "$FERR" "$@" >> "$INT/instalacao.log" 2>&1 || true
+  fi
+  if ! [ -d "$FERR/$1" ]; then
+    tail -n 5 "$INT/instalacao.log" >&2 2>/dev/null || true
+    falha "nao consegui instalar $1. Verifique acesso ao PyPI, proxy, PIP_INDEX_URL ou --ca."
+  fi
+}
+
 echo "==> Ambiente: $("$PY" -c 'import sys; print(sys.prefix, "| Python", sys.version.split()[0])')"
+
+if [ "$MODO" = gerar ]; then
+  echo "==> Baixando uv para uma pasta temporaria"
+  instala uv
+  if [ -n "${PIP_INDEX_URL:-}" ]; then export UV_DEFAULT_INDEX="$PIP_INDEX_URL"; fi
+  if [ -n "${PIP_EXTRA_INDEX_URL:-}" ]; then export UV_EXTRA_INDEX_URL="$PIP_EXTRA_INDEX_URL"; fi
+  export UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never UV_CUSTOM_COMPILE_COMMAND="triagem_deptry.sh --gerar"
+  # Com indice extra (ex.: PyTorch/CUDA), o uv so olharia o primeiro indice que tem o
+  # pacote. Esta opcao faz como o pip; e o indice precisa ir junto para a lista final.
+  set --
+  if grep -qE '^(-i|--index-url|--extra-index-url|-f|--find-links)' "$PROJ/requirements.in"; then
+    set -- --index-strategy unsafe-best-match --emit-index-url --emit-find-links
+  fi
+  cd "$PROJ"
+  echo "==> Compilando requirements.in com as versoes de hoje"
+  "$FERR/bin/uv" pip compile -q --python "$PY" "$@" requirements.in \
+    -c "$OUT/requirements.antes.txt" -o "$OUT/requirements.novo.txt" > /dev/null || falha "o uv nao conseguiu montar a lista (mensagem acima)."
+  exit 0
+fi
+
 # A foto do ambiente vem ANTES das ferramentas, que vao para uma pasta separada.
 "$PY" "$INT/lista.py" > "$INT/lista.txt"
-"$PY" -m pip freeze > "$OUT/requirements.antes.txt" 2>/dev/null || cp "$INT/lista.txt" "$OUT/requirements.antes.txt"
+cp "$INT/lista.txt" "$OUT/requirements.antes.txt"
 grep -q "==" "$INT/lista.txt" || falha "nenhum pacote instalado em $PY. E o Python certo?"
 
 echo "==> Baixando deptry e ruff para uma pasta temporaria"
-if "$PY" -m pip --version >/dev/null 2>&1; then
-  "$PY" -m pip install -q --target "$FERR" deptry ruff > "$INT/instalacao.log" 2>&1 || true
-elif command -v uv >/dev/null 2>&1; then
-  uv pip install -q --python "$PY" --target "$FERR" deptry ruff > "$INT/instalacao.log" 2>&1 || true
-elif "$PY" -m venv "$INT/temporarios/venv" > "$INT/instalacao.log" 2>&1; then
-  "$INT/temporarios/venv/bin/python" -m pip install -q --target "$FERR" deptry ruff >> "$INT/instalacao.log" 2>&1 || true
-fi
-if ! [ -d "$FERR/deptry" ]; then
-  tail -n 5 "$INT/instalacao.log" >&2 2>/dev/null || true
-  falha "nao consegui instalar o deptry. Verifique acesso ao PyPI, proxy, PIP_INDEX_URL ou --ca."
-fi
+instala deptry ruff
 
 cd "$PROJ"
 echo "==> Procurando imports mortos"
@@ -455,7 +639,8 @@ if ! grep -qE '^(Found [0-9]+ dependency issue|Success!)' "$OUT/deptry-antes.txt
 fi
 
 echo "==> Cruzando com o projeto"
-TRIAGEM_FERRAMENTAS="$FERR" "$PY" "$INT/triagem_deptry.py" "$OUT/deptry-antes.txt" . > "$OUT/triagem.txt"
+TRIAGEM_FERRAMENTAS="$FERR" TRIAGEM_LISTA="$INT/lista.txt" TRIAGEM_REQUISITOS="$REQ" \
+  TRIAGEM_SUGESTAO="$OUT/requirements.in.sugerido" "$PY" "$INT/triagem_deptry.py" "$OUT/deptry-antes.txt" . > "$OUT/triagem.txt"
 mortos=$(grep -c ' F401 ' "$OUT/imports-mortos.txt" || true)
 if [ "$mortos" -gt 0 ]; then
   printf '\nATENCAO: %s import(s) morto(s) em imports-mortos.txt. Apague-os e rode de novo: eles escondem sobras.\n' "$mortos" >> "$OUT/triagem.txt"
@@ -464,7 +649,7 @@ FIM_DENTRO
 
 # ---------------------------------------------------------------- execucao
 if [ -z "$SERVICO" ]; then
-  sh "$INTERNO/dentro.sh" "$PROJETO" "$SAIDA" "$PYTHON" "${SUDO_UID:+$SUDO_UID:$SUDO_GID}"
+  sh "$INTERNO/dentro.sh" "$PROJETO" "$SAIDA" "$PYTHON" "${SUDO_UID:+$SUDO_UID:$SUDO_GID}" "$REQUISITOS" "$MODO"
 else
   # No Docker sem root, o root do container ja e o seu usuario.
   DONO="${SUDO_UID:-$(id -u)}:${SUDO_GID:-$(id -g)}"
@@ -478,17 +663,18 @@ else
   passo "Abrindo um container descartavel de '$SERVICO' (projeto montado como somente leitura)"
   if ! "${COMPOSE[@]}" run --rm --no-deps -T ${VARS[@]+"${VARS[@]}"} \
       -v "$PROJETO:/projeto:ro" -v "$SAIDA:/saida" -w / --entrypoint sh "$SERVICO" \
-      /saida/interno/dentro.sh /projeto /saida "$PYTHON" "$DONO" </dev/null 2>"$SAIDA/erros.log"; then
+      /saida/interno/dentro.sh /projeto /saida "$PYTHON" "$DONO" "$REQUISITOS" "$MODO" </dev/null 2>"$SAIDA/erros.log"; then
     grep -vE '^ *Container ' "$SAIDA/erros.log" | tail -n 12 >&2
     chmod 755 "$SAIDA" "$INTERNO"
     erro "a analise no container falhou (log em triagem-deptry/erros.log)"
   fi
   chmod 755 "$SAIDA" "$INTERNO"
   # Se a imagem usa um usuario comum, os arquivos nasceram com o dono dele.
-  for f in "$SAIDA"/*.txt; do cp "$f" "$f.novo" && mv -f "$f.novo" "$f"; done
+  for f in "$SAIDA"/*.txt "$SAIDA"/*.sugerido; do cp "$f" "$f.novo" && mv -f "$f.novo" "$f"; done
 
   # Pacotes instalados a mao no container em uso nao existem na imagem.
-  CID=$("${COMPOSE[@]}" ps -q "$SERVICO" 2>/dev/null | head -n 1 || true)
+  CID=""
+  if [ "$MODO" = triar ]; then CID=$("${COMPOSE[@]}" ps -q "$SERVICO" 2>/dev/null | head -n 1 || true); fi
   if [ -n "$CID" ] && docker exec -i "$CID" "$(cat "$INTERNO/python.txt")" - < "$INTERNO/lista.py" > "$INTERNO/em-uso.txt" 2>/dev/null; then
     DIFERENCA=$(LC_ALL=C comm -13 <(LC_ALL=C sort "$INTERNO/lista.txt") <(LC_ALL=C sort "$INTERNO/em-uso.txt"))
     if [ -n "$DIFERENCA" ]; then
@@ -498,7 +684,22 @@ else
 fi
 rm -rf "${SAIDA:?}/interno"
 
+if [ "$MODO" = gerar ]; then
+  nomes() { grep -oE '^[A-Za-z0-9][A-Za-z0-9._-]*==[^ ;]+' "$1" | awk -F== '{gsub(/[-_.]+/,"-",$1); print tolower($1) "==" $2}' | LC_ALL=C sort -u; }
+  ANTES=$(nomes "$SAIDA/requirements.antes.txt"); NOVO=$(nomes "$SAIDA/requirements.novo.txt")
+  SAEM=$(LC_ALL=C comm -23 <(cut -d= -f1 <<<"$ANTES" | LC_ALL=C sort -u) <(cut -d= -f1 <<<"$NOVO" | LC_ALL=C sort -u))
+  MUDAM=$(LC_ALL=C comm -13 <(printf '%s\n' "$ANTES") <(printf '%s\n' "$NOVO"))
+  printf '\nPacotes: %s -> %s\n' "$(grep -c . <<<"$ANTES")" "$(grep -c . <<<"$NOVO")"
+  printf 'Saem: %s\n' "$(paste -sd' ' <<<"${SAEM:-nenhum}")"
+  if [ -n "$MUDAM" ]; then printf 'ATENCAO, novos ou com versao diferente: %s\n' "$(paste -sd' ' <<<"$MUDAM")"
+  else printf 'Versoes: todas iguais as de hoje\n'; fi
+  printf '\nSeu requirements.txt NAO foi alterado. Se estiver de acordo:\n'
+  printf '  cp triagem-deptry/requirements.novo.txt %s\n' "${REQUISITOS:-requirements.txt}"
+  exit 0
+fi
+
 printf '\n'
 cat "$SAIDA/triagem.txt"
 printf '\nResultados em %s\n' "$SAIDA"
-printf 'Nada foi removido. "Sem indicio" significa candidata: confirme reconstruindo e testando.\n'
+printf 'Nada foi removido. Proximo passo: revise triagem-deptry/requirements.in.sugerido (grupos 3 e 4),\n'
+printf 'copie-o para requirements.in e rode este script de novo com --gerar.\n'

@@ -1,78 +1,61 @@
-Os passos 1 a 4 **só inspecionam**. As mudanças começam no passo 5.
+Dá, e você tem razão: isso é trabalho para o script, não para você. Vou fazê-lo gerar o `requirements.in` pronto, com as certas ativas, as duvidosas separadas e as sobras comentadas, e testar se a sugestão funciona sem nenhuma edição.
 
-## Inspecionar
+Dois artefatos do meu ensaio (arquivo antigo em `/tmp` e Python errado). Repito com nomes novos e o Python certo.
 
-**1. Coloque o script na pasta do `docker-compose.yml`** e dê permissão de execução:
-```bash
-cd /caminho/do/seu/projeto
-chmod +x triagem_deptry.sh
-```
+Passou nos três casos sem nenhuma edição. Uma última regressão com a versão final: Python 3.8, 3.9 e o NetBox.
 
-**2. Descubra o nome do serviço** que roda o seu código Python:
-```bash
-docker compose config --services
-```
+**Dá sim, e você não precisa mais montar essa lista à mão.** Atualizei o `triagem_deptry.sh`: ele agora gera o `requirements.in` pronto. Baixe esta versão e substitua a anterior.
 
-**3. Rode o script** com esse nome:
-```bash
-./triagem_deptry.sh --servico NOME_DO_SERVICO
-```
-Sem Docker, use `./triagem_deptry.sh --python .venv/bin/python`.
+## O que sugiro manter
+O arquivo sugerido já vem separado assim:
 
-**4. Leia o `triagem-deptry/triagem.txt`.** Comece pelo topo: se houver linhas com `ATENCAO`, resolva-as primeiro.
+| Grupo | Como vem | O que você faz |
+|---|---|---|
+| **1. Importadas no código** | Ativas | Nada |
+| **2. Citadas no projeto** (código, Docker, configuração) | Ativas, com o local da citação | Nada, ou uma olhada rápida |
+| **3. Só opcionais de outra** | Ativas, por segurança | **Ponha `#` nas que você sabe que não usa** |
+| **4. Sem indício** | Comentadas com `#` | **Tire o `#` das que quiser manter** |
 
-| Seção | O que fazer |
-|---|---|
-| **Importadas no código** | Manter |
-| **Com indício de uso** | Conferir o indício mostrado e decidir |
-| **Transitivas citadas no projeto** | Manter se o uso for real |
-| **Sem indício** | Candidatas a sair |
-| **Transitivas** | Ignorar; entram ou saem sozinhas |
+Você só revisa os grupos 3 e 4. As dependências indiretas ficam de fora, porque voltam sozinhas quando necessário.
 
-## Limpar
-
-**5. Guarde um ponto de retorno**, e também a saída e o tempo de uma execução típica do sistema:
-```bash
-cp requirements.txt requirements.original.txt
-```
-
-**6. Apague os imports mortos** listados em `triagem-deptry/imports-mortos.txt`, se houver, e repita o passo 3. Eles escondem sobras.
-
-**7. Crie o `requirements.in`** com tudo o que decidiu manter, uma biblioteca por linha:
+Um trecho real do arquivo gerado:
 ```text
-pandas
-pyarrow            # pandas: parquet
-uvicorn[standard]
-```
-Se no `requirements.txt` atual o nome tiver colchetes, como `uvicorn[standard]`, copie com eles.
+# --- 2. CITADAS NO PROJETO: ficam
+sqlparse  # citada em app/main.py:28
 
-**8. Gere a nova lista**, com as mesmas versões de hoje:
+# --- 3. SO OPCIONAIS DE OUTRA: ficam por seguranca. Ponha # nas que voce sabe que nao usa
+lxml      # opcional de beautifulsoup4, pandas
+
+# --- 4. SEM INDICIO: fora. Tire o # das que quiser manter
+# rich
+```
+Na dúvida no grupo 3, **mantenha**. É ali que ficam as bibliotecas que mudam a saída ou a velocidade sem dar erro.
+
+## Novo passo a passo
+Isto substitui os passos 7 e 8. Faça antes a cópia de segurança do passo 5.
+
 ```bash
-docker compose run --rm --no-deps -v "$PWD:/src" -w /src --entrypoint sh NOME_DO_SERVICO -c \
-  'pip install -q uv && uv pip compile requirements.in -c triagem-deptry/requirements.antes.txt -o requirements.txt'
+# 1. Gera a sugestão
+./triagem_deptry.sh --servico NOME_DO_SERVICO
+
+# 2. Copie e revise os grupos 3 e 4
+cp triagem-deptry/requirements.in.sugerido requirements.in
+nano requirements.in
+
+# 3. Monta a lista final e mostra o que sai
+./triagem_deptry.sh --servico NOME_DO_SERVICO --gerar
+
+# 4. Se concordar com o que sai, aplique
+cp triagem-deptry/requirements.novo.txt requirements.txt
 ```
+O script nunca altera o seu `requirements.txt`; só o último comando faz isso. Depois, reconstrua e teste como no passo 9.
 
-**9. Reconstrua e teste:**
-```bash
-docker compose build --no-cache NOME_DO_SERVICO
-docker compose run --rm --no-deps --entrypoint python NOME_DO_SERVICO -m pip check
-docker compose up -d
-```
-Compare a saída e o tempo com os do passo 5, passando também pelos fluxos raros.
+Se o seu arquivo original tiver outro nome ou estiver em outra pasta, acrescente `--requisitos pasta/arquivo.txt`.
 
-**10. Se algo quebrar, volte atrás:**
-```bash
-cp requirements.original.txt requirements.txt
-docker compose build NOME_DO_SERVICO && docker compose up -d
-```
-Depois, devolva as bibliotecas removidas ao `requirements.in` e tire uma por vez.
+## O que testei
+- **Sugestão aceita sem nenhuma edição:** 35 → 23 pacotes no Ubuntu 22.04 e 33 → 21 no 24.04, com as mesmas versões e a mesma saída. Foi no meu projeto pequeno, não no seu.
+- **NetBox, um projeto real:** das 45 bibliotecas originais, só uma ficou comentada.
 
-## Se der erro
+**Uma correção:** o comando do antigo passo 8 falharia se o seu `requirements.txt` usasse o índice extra do PyTorch/CUDA. O `--gerar` já trata disso; testei com um índice simulado, não com o do PyTorch.
 
-| Mensagem | Solução |
-|---|---|
-| `sem acesso ao Docker` | Rode com `sudo` ou confira se o Docker está no ar |
-| `nao consegui instalar o deptry` | O container não alcança o PyPI: confira proxy, rede ou use `--ca` com o certificado da empresa |
-| `nenhum pacote instalado` | Python errado: indique o certo com `--python CAMINHO` |
-
-Por enquanto, **faça só até o passo 4** e cole aqui o `triagem.txt`, conferindo antes se não há nada sensível. Eu ajudo a decidir o que fica antes de você mudar qualquer coisa.
+A sugestão reduz o seu trabalho, mas **não substitui o teste final**. Rode os comandos 1 a 3 e cole aqui os grupos 3 e 4 com a linha `Saem:`. Eu te digo quais eu manteria antes de você aplicar.
