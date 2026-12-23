@@ -1,63 +1,99 @@
-Faz sentido nos dois pontos. Antes de mudar o script, vou confirmar na documentação da NVIDIA e do PyTorch como as três camadas de CUDA se dividem, e montar um ambiente com as bibliotecas de GPU de verdade.
+Os passos 2, 3, 6 e 8 são do script; o resto é com você. Troque `NOME` pelo nome do seu serviço.
 
-O arquivo tem um trecho (`travas`) que não reconheço da versão que te entreguei. Antes de mexer, vou comparar com ela.
-
-O disco do meu espaço encheu com as imagens dos ensaios anteriores. Vou apagar só as que eu mesmo criei e repetir; nada daquela saída vale como teste.
-
-Sim para os dois: o `triagem_deptry.sh` novo trava as versões no `requirements.in` e analisa GPU/CUDA. Baixe-o e substitua o anterior.
-
-## 1. Versões
-Agora cada linha sai com a versão, por exemplo `pandas==3.1.2`. Vale a versão **instalada hoje**, que é a que comprovadamente funciona. Se o `requirements.txt` pedia outra, o script avisa na própria linha.
-
-A lista final é montada com o Python do próprio container, então não entra versão incompatível com ele.
-
-## 2. A imagem CUDA no Dockerfile já basta?
-**Não.** Há três camadas, e a imagem só cuida de uma:
-
-| Camada | Onde fica |
-|---|---|
-| Driver NVIDIA | No servidor, fora do container |
-| CUDA da imagem | No `Dockerfile` |
-| CUDA das bibliotecas Python | No `requirements.txt` |
-
-O PyTorch instalado via pip traz o próprio CUDA e ignora o da imagem, que só entra ao compilar extensões. Outras, como o `cupy`, podem depender do CUDA da imagem.
-
-Num ensaio com um `torch` simulado na imagem (CUDA 12.8), instalar o `accelerate` o trocou em silêncio pelo do PyPI (CUDA 13.2). Por isso, **mantenha as bibliotecas de GPU no `requirements.txt`, com versão**.
-
-**Separar arquivos?** Separe por finalidade, não por CUDA:
-- **`requirements.txt`:** tudo que o sistema usa, incluindo GPU.
-- **`requirements-dev.txt`:** pytest, jupyter, linters.
-- **Um arquivo só de GPU:** apenas se o sistema também rodar em máquinas sem GPU.
-
-## 3. O que o script verifica
-Ele não carrega nenhum modelo. Exemplo da saída:
-```text
-=== GPU / CUDA ===
-  driver NVIDIA visto pelo container: 550.54.15, aceita ate CUDA 12.4
-  CUDA instalado na imagem: 12.4.1
-    torch==2.14.1  [CUDA 13.0]
-  ATENCAO: torch usa CUDA 13, que pede driver 580 ou mais novo
-```
-- **Conserva** as bibliotecas de GPU, mesmo sem `import`, num grupo próprio.
-- **Preserva** variantes como `+cu121` e acrescenta o índice do PyTorch se faltar.
-- **Avisa** sobre driver antigo, mistura de versões de CUDA ou biblioteca de GPU saindo da lista.
-- **Não declara** o `torch` próprio das imagens da NVIDIA, que não existe em índice nenhum.
-
-**Uma diferença do que você pediu:** se a GPU não aparecer, ele avisa, mas mantém as bibliotecas. Pode ser só o compose que não repassa a GPU ao container.
-
-## Como usar
-Rode no servidor que tem a GPU. Seu `requirements.in` atual não tem versões, então refaça:
+## Preparação
+**1. Coloque o script na pasta do `docker-compose.yml`:**
 ```bash
-./triagem_deptry.sh --servico NOME_DO_SERVICO
-cp triagem-deptry/requirements.in.sugerido requirements.in   # revise os grupos 3 e 4
-./triagem_deptry.sh --servico NOME_DO_SERVICO --gerar
+cd /caminho/do/projeto
+chmod +x triagem_deptry.sh
+docker compose config --services        # mostra o NOME
 ```
-- **Não apague um `import torch` só porque parece morto:** ele pode estar ali para carregar o CUDA.
-- **Se o `Dockerfile` instala o `torch` numa linha separada,** deixe-o em um lugar só.
-- **Depois de reconstruir,** rode o primeiro comando de novo: a seção GPU deve ficar igual.
+Rode o sistema uma vez, como sempre, e **guarde o resultado e o tempo**. É a referência dos dois testes.
 
-## O que testei
-- **Testado:** `torch`, `onnxruntime-gpu`, `cupy` e `bitsandbytes` reais. As 23 bibliotecas de GPU ficaram com as versões exatas.
-- **Não testado:** uma GPU de verdade. Aqui não há, então simulei o driver. O índice do PyTorch também é bloqueado aqui, e usei um local que o imita.
+## Limpeza 1: imports
 
-Cole aqui a seção `GPU / CUDA` do seu `triagem.txt`. É a parte que só o seu servidor pode confirmar.
+**2. Mapeie os imports:**
+```bash
+./triagem_deptry.sh --servico NOME --imports
+```
+Você verá algo assim:
+```text
+12 imports em 1 arquivos .py: 2 sem uso, 0 para conferir
+
+app/main.py
+  [ ] linha 11: import tqdm
+  [ ] linha 37: import json
+        o bloco fica vazio e o arquivo quebra: ponha um pass no lugar
+```
+
+**3. Comente os imports e repita o passo 2.** No exemplo, ficaria:
+```python
+# import tqdm              # linha 11
+
+def antiga():
+    pass  # import json    # linha 37
+```
+Para manter um import de propósito: `import x  # noqa: F401  # motivo`.
+
+Pare quando aparecer `Nenhum import sem uso pendente. Pode seguir para a triagem.`
+
+**4. Teste 1**, com as bibliotecas de hoje:
+```bash
+docker compose up -d --build --force-recreate NOME
+```
+Compare com a referência. Se estiver igual, apague os comentados e faça um commit.
+
+## Limpeza 2: bibliotecas
+
+**5. Guarde a lista atual:**
+```bash
+cp requirements.txt requirements.original.txt
+```
+
+**6. Rode a triagem:**
+```bash
+./triagem_deptry.sh --servico NOME
+```
+
+**7. Copie a sugestão e revise só os grupos 3 e 4:**
+```bash
+cp triagem-deptry/requirements.in.sugerido requirements.in
+nano requirements.in
+```
+```text
+# --- 3. SO OPCIONAIS DE OUTRA     <- ponha # nas que você sabe que não usa
+lxml==6.2.1    # opcional de pandas
+
+# --- 4. SEM INDICIO: fora         <- tire o # das que quiser manter
+# rich==15.0.0
+```
+Na dúvida, mantenha.
+
+**8. Gere a lista final:**
+```bash
+./triagem_deptry.sh --servico NOME --gerar
+```
+```text
+Pacotes: 33 -> 21
+Saem: flask rich tqdm ...
+Versoes: todas iguais as de hoje
+```
+Confira a linha `Saem:`. Se aparecer `BLOQUEADO`, o script mostra qual arquivo ainda importa a biblioteca e o que fazer.
+
+**9. Teste 2**, com a lista nova:
+```bash
+cp triagem-deptry/requirements.novo.txt requirements.txt
+docker compose build --no-cache NOME
+docker compose up -d --force-recreate NOME
+```
+Compare de novo com a referência. Se estiver igual, faça outro commit.
+
+## Se bugar no teste 2
+Volte ao que funcionava:
+```bash
+cp requirements.original.txt requirements.txt
+docker compose build NOME
+docker compose up -d --force-recreate NOME
+```
+Depois, devolva ao `requirements.in` a biblioteca que o erro cita e repita os passos 8 e 9. Se o erro não citar nenhuma, devolva todas as da linha `Saem:` e tire uma por vez.
+
+Comece pelos passos 1 e 2, que não alteram o projeto, e cole aqui o que aparecer. Vemos juntos o que comentar.
