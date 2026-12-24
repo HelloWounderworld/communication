@@ -1,38 +1,38 @@
 #!/usr/bin/env bash
-# Triagem de bibliotecas Python sem uso, com deptry.
+# deptry を使った、未使用 Python ライブラリの仕分け。
 #
-#   Com Docker Compose:  ./triagem_deptry.sh --servico app
-#   Sem Docker (venv):   ./triagem_deptry.sh --python .venv/bin/python
-#   Antes de tudo:       repita o mesmo comando com --imports no fim
-#   Depois de revisar:   repita o mesmo comando com --gerar no fim
+#   Docker Compose の場合:   ./triagem_deptry_ja.sh --servico app
+#   Docker なし (venv) の場合: ./triagem_deptry_ja.sh --python .venv/bin/python
+#   最初に行うこと:          同じコマンドの末尾に --imports を付けて実行
+#   確認が終わったら:        同じコマンドの末尾に --gerar を付けて実行
 #
-# So inspeciona: monta o projeto como somente leitura no container e nao altera
-# o codigo, a imagem, o ambiente nem o requirements. Tudo fica em triagem-deptry/.
+# 検査のみを行う。プロジェクトは読み取り専用でコンテナにマウントし、コード、イメージ、
+# 環境、requirements は一切変更しない。結果はすべて triagem-deptry/ に出力する。
 set -Eeuo pipefail
 
 ajuda() {
   cat <<'FIM'
-Uso: triagem_deptry.sh (--servico NOME | --python CAMINHO) [opcoes]
+使い方: triagem_deptry_ja.sh (--servico サービス名 | --python パス) [オプション]
 
-  --servico NOME     servico do docker compose a analisar
-  --python CAMINHO   Python do ambiente. Sozinho: analisa um venv, sem Docker.
-                     Com --servico: caminho do Python dentro do container.
-  --imports          so mapeia os imports e lista os que ninguem usa (primeiro passo)
-  --gerar            monta a lista final a partir do requirements.in que voce revisou
-  --requisitos ARQ   requirements original, dentro do projeto (padrao: requirements.txt)
-  --projeto PASTA    pasta do projeto (padrao: a atual)
-  --ca ARQUIVO       certificado da empresa, se a rede inspeciona HTTPS
-  -h, --help         mostra esta ajuda
+  --servico サービス名     解析する docker compose のサービス
+  --python パス            解析する環境の Python。単独で指定すると、Docker を使わず venv を解析する。
+                           --servico と併用すると、コンテナ内の Python のパスになる。
+  --imports                import の一覧を作り、未使用のものを列挙するだけ (最初の手順)
+  --gerar                  確認済みの requirements.in から最終リストを生成する
+  --requisitos ファイル    元の requirements。プロジェクト内にあること (既定: requirements.txt)
+  --projeto フォルダ       プロジェクトのフォルダ (既定: 現在のフォルダ)
+  --ca ファイル            社内ネットワークが HTTPS を検査している場合の証明書
+  -h, --help               このヘルプを表示する
 FIM
 }
-erro() { printf 'ERRO: %s\n' "$*" >&2; exit 1; }
+erro() { printf 'エラー: %s\n' "$*" >&2; exit 1; }
 passo() { printf '==> %s\n' "$*"; }
 
 SERVICO="" PYTHON="" PROJETO="." CA="" REQUISITOS="" MODO=triar SUGESTAO_VELHA=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --servico|--python|--projeto|--ca|--requisitos)
-      [ $# -ge 2 ] || erro "faltou o valor de $1"
+      [ $# -ge 2 ] || erro "$1 の値が指定されていません"
       case "$1" in
         --servico) SERVICO=$2 ;; --python) PYTHON=$2 ;;
         --projeto) PROJETO=$2 ;; --ca) CA=$2 ;;
@@ -42,42 +42,42 @@ while [ $# -gt 0 ]; do
     --gerar) MODO=gerar; shift ;;
     --imports) MODO=imports; shift ;;
     -h|--help) ajuda; exit 0 ;;
-    *) ajuda >&2; erro "opcao desconhecida: $1" ;;
+    *) ajuda >&2; erro "不明なオプションです: $1" ;;
   esac
 done
 
 if [ -n "$CA" ]; then
-  [ -r "$CA" ] || erro "nao consigo ler o certificado: $CA"
+  [ -r "$CA" ] || erro "証明書を読み込めません: $CA"
   CA=$(realpath "$CA")
 fi
 if [ -z "$SERVICO" ] && [ -n "$PYTHON" ]; then
-  # Caminho absoluto SEM resolver links: resolver tiraria o Python do venv.
-  PYTHON=$(command -v "$PYTHON") || erro "nao encontrei o Python indicado em --python"
+  # 絶対パスにするが、リンクは解決しない。解決すると venv の Python ではなくなるため。
+  PYTHON=$(command -v "$PYTHON") || erro "--python で指定された Python が見つかりません"
   case "$PYTHON" in /*) ;; *) PYTHON="$PWD/$PYTHON" ;; esac
 fi
-[ -d "$PROJETO" ] || erro "a pasta do projeto nao existe: $PROJETO"
+[ -d "$PROJETO" ] || erro "プロジェクトのフォルダが存在しません: $PROJETO"
 PROJETO=$(realpath "$PROJETO")
-[ "$PROJETO" != / ] || erro "a pasta do projeto nao pode ser a raiz do sistema"
+[ "$PROJETO" != / ] || erro "プロジェクトのフォルダにルートディレクトリは指定できません"
 cd "$PROJETO"
 if [ -n "$REQUISITOS" ]; then
-  [ -f "$REQUISITOS" ] || erro "nao encontrei $REQUISITOS em $PROJETO"
-  # Relativo ao projeto, porque dentro do container ele fica em outra pasta.
+  [ -f "$REQUISITOS" ] || erro "$PROJETO に $REQUISITOS が見つかりません"
+  # コンテナ内では別のフォルダになるため、プロジェクトからの相対パスにする。
   REQUISITOS=$(realpath --relative-to="$PROJETO" "$REQUISITOS")
-  case "$REQUISITOS" in ../*) erro "--requisitos precisa estar dentro do projeto" ;; esac
+  case "$REQUISITOS" in ../*) erro "--requisitos のファイルはプロジェクト内に置いてください" ;; esac
 elif [ -f requirements.txt ]; then REQUISITOS=requirements.txt
 fi
 
 COMPOSE=()
 if [ -n "$SERVICO" ] || [ -z "$PYTHON" ]; then
-  command -v docker >/dev/null || erro "Docker nao encontrado. Para um venv, use --python CAMINHO."
+  command -v docker >/dev/null || erro "Docker が見つかりません。venv を解析する場合は --python パス を使ってください。"
   if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose)
   elif command -v docker-compose >/dev/null; then COMPOSE=(docker-compose)
-  else erro "nao encontrei 'docker compose' nem 'docker-compose'"; fi
-  docker info >/dev/null 2>&1 || erro "sem acesso ao Docker. Ele esta no ar? Talvez seja preciso usar sudo."
-  SERVICOS=$("${COMPOSE[@]}" config --services) || erro "o docker compose nao conseguiu ler a configuracao em $PROJETO"
+  else erro "'docker compose' も 'docker-compose' も見つかりません"; fi
+  docker info >/dev/null 2>&1 || erro "Docker に接続できません。起動していますか? sudo が必要な場合もあります。"
+  SERVICOS=$("${COMPOSE[@]}" config --services) || erro "docker compose が $PROJETO の設定を読み込めませんでした"
   if [ -z "$SERVICO" ] || ! grep -qxF -- "$SERVICO" <<<"$SERVICOS"; then
-    printf 'Servicos disponiveis:\n%s\n' "$SERVICOS" >&2
-    erro "indique um deles com --servico NOME"
+    printf '利用できるサービス:\n%s\n' "$SERVICOS" >&2
+    erro "この中から --servico サービス名 で指定してください"
   fi
 fi
 
@@ -85,27 +85,27 @@ SAIDA="$PROJETO/triagem-deptry"
 INTERNO="$SAIDA/interno"
 MARCA=".criada-por-triagem-deptry"
 if [ "$MODO" = gerar ]; then
-  [ -f "$SAIDA/requirements.antes.txt" ] || erro "rode primeiro sem --gerar, para fazer a triagem"
-  [ -f requirements.in ] || erro "falta o requirements.in. Revise a sugestao e rode: cp triagem-deptry/requirements.in.sugerido requirements.in"
+  [ -f "$SAIDA/requirements.antes.txt" ] || erro "先に --gerar なしで実行し、仕分けを行ってください"
+  [ -f requirements.in ] || erro "requirements.in がありません。提案を確認してから、次を実行してください: cp triagem-deptry/requirements.in.sugerido requirements.in"
   rm -f "${SAIDA:?}/requirements.novo.txt" "${SAIDA:?}/bloqueio.txt" "${SAIDA:?}/por-que-ficou.txt"
 elif [ "$MODO" = imports ] && [ -f "$SAIDA/$MARCA" ]; then
-  # A sugestao e o relatorio da triagem anterior nao valem mais: o codigo mudou desde entao.
+  # 前回の仕分けの提案とレポートはもう無効。その後コードが変わっているため。
   if [ -f "$SAIDA/requirements.in.sugerido" ]; then SUGESTAO_VELHA=1; fi
   rm -f "${SAIDA:?}/imports-mapa.txt" "${SAIDA:?}/imports-a-revisar.txt" "${SAIDA:?}/requirements.in.sugerido" \
     "${SAIDA:?}/triagem.txt" "${SAIDA:?}/deptry-antes.txt" "${SAIDA:?}/requirements.novo.txt" "${SAIDA:?}/por-que-ficou.txt"
 elif [ -e "$SAIDA" ]; then
-  # So apaga a pasta se ela tiver sido criada por este script.
-  [ -f "$SAIDA/$MARCA" ] || erro "$SAIDA ja existe e nao foi criada por este script. Renomeie-a."
-  rm -rf "${SAIDA:?}" || erro "nao consegui limpar $SAIDA (de outro usuario?)"
+  # このスクリプトが作成したフォルダの場合のみ削除する。
+  [ -f "$SAIDA/$MARCA" ] || erro "$SAIDA は既に存在し、このスクリプトが作成したものではありません。名前を変更してください。"
+  rm -rf "${SAIDA:?}" || erro "$SAIDA を削除できませんでした (別のユーザーの所有物かもしれません)"
 fi
-mkdir -p "$INTERNO" || erro "sem permissao de escrita em $PROJETO"
+mkdir -p "$INTERNO" || erro "$PROJETO への書き込み権限がありません"
 : > "$SAIDA/$MARCA"
 printf '*\n' > "$SAIDA/.gitignore"
 if [ -n "$CA" ]; then cp "$CA" "$INTERNO/ca.crt"; fi
 
 # ---------------------------------------------------------------- lista.py
 cat > "$INTERNO/lista.py" <<'FIM_LISTA'
-"""Imprime nome==versao de cada pacote do ambiente (nao depende do pip)."""
+"""環境内の各パッケージを 名前==バージョン の形で出力する (pip に依存しない)。"""
 import json
 import sys
 from importlib import metadata
@@ -117,7 +117,7 @@ for d in metadata.distributions():
     if not nome or nome.lower() in FORA:
         continue
     origem = json.loads(d.read_text("direct_url.json") or "{}")
-    if "dir_info" in origem:  # o proprio projeto, instalado a partir da pasta
+    if "dir_info" in origem:  # フォルダからインストールされた、プロジェクト自身
         continue
     vistos.setdefault(nome.lower().replace("_", "-"), nome + "==" + d.version)
 print("\n".join(vistos[k] for k in sorted(vistos)))
@@ -125,15 +125,15 @@ FIM_LISTA
 
 # ----------------------------------------------------------- triagem_deptry.py
 cat > "$INTERNO/triagem_deptry.py" <<'FIM_TRIAGEM'
-"""Triagem dos suspeitos (DEP002) apontados pelo deptry.
+"""deptry が指摘した、未使用の疑いがあるライブラリ (DEP002) の仕分け。
 
-Uso, dentro do container e na pasta do projeto:
-    python triagem_deptry.py [saida_do_deptry] [pasta_do_codigo]
-    (padrao: deptry-antes.txt e a pasta atual)
+使い方 (コンテナ内、プロジェクトのフォルダで実行):
+    python triagem_deptry.py [deptry の出力] [コードのフォルダ]
+    (既定: deptry-antes.txt と現在のフォルダ)
 
-So le arquivos: nao instala, nao remove e nao altera nada.
-Nao depende de nomes fixos: le os suspeitos da saida do deptry e descobre
-os nomes de import, os comandos e os extras nos metadados instalados.
+ファイルを読むだけで、インストールも削除も変更もしない。
+固定の名前には依存しない。対象は deptry の出力から読み取り、import 名、
+コマンド、extras はインストール済みのメタデータから調べる。
 """
 import ast
 import glob
@@ -148,9 +148,9 @@ from importlib import metadata
 try:
     from packaging.requirements import InvalidRequirement, Requirement
 except ImportError:
-    try:  # o pip traz uma copia
+    try:  # pip に同梱されている
         from pip._vendor.packaging.requirements import InvalidRequirement, Requirement
-    except ImportError:  # ambiente sem pip: usa a copia que veio com o deptry
+    except ImportError:  # pip のない環境: deptry と一緒に入ったものを使う
         sys.path.append(os.environ.get("TRIAGEM_FERRAMENTAS", ""))
         from packaging.requirements import InvalidRequirement, Requirement
 
@@ -166,7 +166,7 @@ DOCUMENTACAO = {".md", ".rst"}
 NOMES_SEM_EXTENSAO = re.compile(r"^(Dockerfile|Containerfile|Makefile|Procfile|\.env)", re.I)
 ARQUIVOS_IGNORADOS = re.compile(r"^(requirements|constraints|deptry|triagem_).*|.*\.lock$|^package-lock\.json$", re.I)
 TAMANHO_MAXIMO = 1_000_000
-EXTENSOES_DE_DADOS = {".json", ".html"}  # podem ser milhares num dataset
+EXTENSOES_DE_DADOS = {".json", ".html"}  # データセットでは数千個になることがある
 MAX_DADOS_POR_PASTA = 200
 MAX_BYTES_LIDOS = 200_000_000
 EXTRA_DE_DESENVOLVIMENTO = re.compile(
@@ -179,7 +179,7 @@ ARQUIVO_DE_TESTE = re.compile(r"(^|/)(tests?/|test_[^/]*\.py|conftest\.py|[^/]*_
 NOMES_GENERICOS = {"test", "tests", "docs", "doc", "examples", "example", "src", "scripts", "benchmarks", "tools",
                    "requirements", "config", "utils", "common", "core", "data", "models", "app", "setup", "version"}
 MAX_OCORRENCIAS = 4
-# Opcionais que outra biblioteca abre por baixo quando o codigo usa certo recurso.
+# コードが特定の機能を使うと、別のライブラリが内部で読み込むオプション依存。
 SINAIS_DE_USO = {
     "pyarrow": r"\b(?:read|to)_(?:parquet|feather|orc)\b", "fastparquet": r"\b(?:read|to)_parquet\b",
     "openpyxl": r"\b(?:read_excel|to_excel|ExcelWriter|ExcelFile)\b", "xlsxwriter": r"\b(?:to_excel|ExcelWriter)\b",
@@ -198,7 +198,7 @@ def normaliza(nome):
 
 
 def le_suspeitos(caminho):
-    """Devolve (suspeitos na grafia original, nome do arquivo de requisitos)."""
+    """(元の表記のままの対象ライブラリ, requirements のファイル名) を返す。"""
     texto = re.sub(r"\x1b\[[0-9;]*m", "", open(caminho, encoding="utf-8", errors="replace").read())
     achados = re.findall(r"^(.*?):(?:\d+:\d+:)?\s*DEP002 '([^']+)'", texto, re.M)
     return list(dict.fromkeys(n for _, n in achados)), (achados[0][0].strip() if achados else None)
@@ -216,7 +216,7 @@ def le_requisitos(caminho):
 
 def instalados():
     dists = {}
-    for d in metadata.distributions():  # percorre todo o sys.path, nao uma pasta so
+    for d in metadata.distributions():  # 1 つのフォルダだけでなく、sys.path 全体を調べる
         nome = d.metadata["Name"]
         if nome:
             dists.setdefault(normaliza(nome), d)
@@ -239,7 +239,7 @@ def nomes_de_import(dist):
 
 
 def relacoes(dists, extras_pedidos=None):
-    """Quem exige e quem usa como opcional, ja avaliando Python e plataforma."""
+    """必須として要求する側と、オプションとして使う側。Python のバージョンと OS も考慮済み。"""
     pedidos = {}
     for pai, d in dists.items():
         pedidos[pai] = []
@@ -252,8 +252,8 @@ def relacoes(dists, extras_pedidos=None):
     def vale(r, extra):
         return r.marker is None or r.marker.evaluate({"extra": extra})
 
-    # Extras pedidos por outra dependencia contam como exigencia. Ex.: o torch pede
-    # cuda-toolkit[cublas], e por isso exige nvidia-cublas.
+    # 他の依存が指定した extras は必須とみなす。例: torch は
+    # cuda-toolkit[cublas] を要求するので、nvidia-cublas も必須になる。
     ativos = {n: {""} | set((extras_pedidos or {}).get(n, ())) for n in dists}
     fila = list(dists)
     while fila:
@@ -305,16 +305,16 @@ def arquivos(raiz):
 
 
 def mostra(caminho, linha):
-    """Nunca exibe conteudo de .env; nos demais, esconde valores que parecem segredo."""
+    """.env の内容は決して表示しない。それ以外でも、機密情報らしい値は伏せる。"""
     if os.path.basename(caminho).lower().startswith(".env") or caminho.lower().endswith(".env"):
-        return "(conteudo oculto)"
+        return "(内容は非表示)"
     linha = re.sub(r"://[^/\s@]+@", "://***@", linha.strip())
     linha = re.sub(r"(?i)((?:password|passwd|senha|secret|token|api_?key|access_?key)[\w-]*[\"']?\s*[:=]\s*)\S+", r"\1***", linha)
     return linha[:110]
 
 
 def linhas_de_texto_solto(texto):
-    """Linhas de docstrings e de codigo 'comentado' com aspas triplas: nao sao uso."""
+    """docstring の行と、三重引用符で「コメントアウト」された行。使用とはみなさない。"""
     try:
         arvore = ast.parse(texto)
     except (SyntaxError, ValueError, RecursionError):
@@ -343,7 +343,7 @@ def ocorrencias(termos, textos):
 NOME_DE_GPU = re.compile(r"^(nvidia|cuda|cudf|cuml|cugraph|cupy|rapids)-|-cu\d{2,3}$|-cuda\d*x?$|[-_]gpu$", re.I)
 ARQUIVO_DE_GPU = re.compile(r"(cuda|cublas|cudnn|cudart)[^/]*\.so", re.I)
 FAMILIA_TORCH = {"torch", "torchvision", "torchaudio"}
-# Driver minimo por familia (NVIDIA, CUDA Compatibility, tabela de minor version).
+# CUDA のメジャーバージョンごとの最低ドライバー (NVIDIA CUDA Compatibility のマイナーバージョン互換表)。
 DRIVER_MINIMO = {11: 450, 12: 525, 13: 580}
 
 
@@ -358,14 +358,14 @@ def executa(*comando):
 
 
 def driver_do_container():
-    """(versao do driver, CUDA maximo aceito, placas). So consulta; nao aloca GPU."""
+    """(ドライバーのバージョン, 対応する最大の CUDA, GPU 名)。照会のみで、GPU は確保しない。"""
     smi = shutil.which("nvidia-smi") or "/usr/lib/wsl/lib/nvidia-smi"
     linhas = executa(smi, "--query-gpu=driver_version,name", "--format=csv,noheader").strip().splitlines()
     pares = [[x.strip() for x in linha.split(",", 1)] for linha in linhas if "," in linha]
     if pares:
         m = re.search(r"CUDA[\w ]*Version\s*:\s*([\d.]+)", executa(smi))
         return pares[0][0], m.group(1) if m else None, [p[1] for p in pares]
-    try:  # imagem sem nvidia-smi, mas com o driver montado
+    try:  # nvidia-smi はないが、ドライバーがマウントされているイメージ
         import ctypes
         v = ctypes.c_int()
         if ctypes.CDLL("libcuda.so.1").cuDriverGetVersion(ctypes.byref(v)) == 0:
@@ -376,7 +376,7 @@ def driver_do_container():
 
 
 def toolkit_da_imagem():
-    """Versao do CUDA instalado na imagem (fora do pip), ou None."""
+    """イメージに (pip 以外で) 入っている CUDA のバージョン。なければ None。"""
     casa = os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH") or "/usr/local/cuda"
     try:
         with open(os.path.join(casa, "version.json"), encoding="utf-8") as f:
@@ -395,8 +395,8 @@ def toolkit_da_imagem():
 
 
 def cuda_do_pacote(n, d):
-    """Versao de CUDA que o pacote usa, lida de arquivos; None se nao der para saber."""
-    if n == "torch":  # version.py e texto: nao importa o torch
+    """パッケージが使う CUDA のバージョンをファイルから読み取る。分からなければ None。"""
+    if n == "torch":  # version.py をテキストとして読むだけで、torch は import しない
         try:
             with open(d.locate_file("torch/version.py"), encoding="utf-8") as f:
                 m = re.search(r"^cuda\b[^=]*=\s*['\"]([\d.]+)", f.read(), re.M)
@@ -414,7 +414,7 @@ def cuda_do_pacote(n, d):
 
 
 def analisa_gpu(dists, declarados):
-    """Bibliotecas de GPU do ambiente: nome -> versao de CUDA (ou None)."""
+    """環境内の GPU 用ライブラリ: 名前 -> CUDA のバージョン (または None)。"""
     libs = {}
     for n in declarados & set(dists):
         d = dists[n]
@@ -429,26 +429,26 @@ def relata_gpu(libs, dists, transitivas):
     driver, maximo, placas = driver_do_container()
     toolkit = toolkit_da_imagem()
     if not libs and not driver and not toolkit:
-        print("\n=== GPU / CUDA ===\n  nenhum sinal de GPU: nem driver, nem CUDA na imagem, nem bibliotecas")
+        print("\n=== GPU / CUDA ===\n  GPU の形跡なし: ドライバー、イメージ内の CUDA、ライブラリのいずれもありません")
         return False
     print("\n=== GPU / CUDA ===")
     if driver:
-        print(f"  driver NVIDIA visto pelo container: {driver}" + (f", aceita ate CUDA {maximo}" if maximo else "") + (f" | {len(placas)} placa(s): {placas[0]}" if placas else ""))
+        print(f"  コンテナから見える NVIDIA ドライバー: {driver}" + (f"、CUDA {maximo} まで対応" if maximo else "") + (f" | GPU {len(placas)} 枚: {placas[0]}" if placas else ""))
     else:
-        print("  driver NVIDIA visto pelo container: NAO")
-    print(f"  CUDA instalado na imagem: {toolkit or 'nenhum'}")
+        print("  コンテナから見える NVIDIA ドライバー: なし")
+    print(f"  イメージに入っている CUDA: {toolkit or 'なし'}")
     diretas = sorted(n for n in libs if n not in transitivas)
-    print(f"  bibliotecas de GPU no Python: {len(libs)} ({len(diretas)} diretas, {len(libs) - len(diretas)} trazidas por elas)")
+    print(f"  Python の GPU 用ライブラリ: {len(libs)} 個 (直接 {len(diretas)} 個、その依存 {len(libs) - len(diretas)} 個)")
     for n in diretas:
         print(f"    {n}=={dists[n].version}" + (f"  [CUDA {libs[n]}]" if libs[n] else ""))
     avisos = []
     if libs and not driver:
         if os.path.exists("/proc/driver/nvidia/version"):
-            avisos.append("o servidor tem driver NVIDIA, mas este container nao recebe a GPU. Confira 'gpus' ou 'deploy.resources' no compose.")
+            avisos.append("サーバーには NVIDIA ドライバーがありますが、このコンテナに GPU が渡されていません。compose の 'gpus' または 'deploy.resources' を確認してください。")
         else:
-            avisos.append("ha bibliotecas de GPU, mas nenhum driver visivel. Rode no servidor que tem a GPU para confirmar.")
+            avisos.append("GPU 用ライブラリがありますが、ドライバーが見えません。GPU のあるサーバーで実行して確認してください。")
     if driver and not libs:
-        avisos.append("o container ve a GPU, mas nenhuma biblioteca Python instalada usa CUDA." + (" O torch instalado e a versao de CPU." if "torch" in dists else ""))
+        avisos.append("コンテナから GPU は見えますが、CUDA を使う Python ライブラリが入っていません。" + (" インストール済みの torch は CPU 版です。" if "torch" in dists else ""))
     familias = {}
     for n, v in sorted(libs.items(), key=lambda x: (x[0] in transitivas, x[0] != "torch", x[0])):
         if v:
@@ -458,23 +458,23 @@ def relata_gpu(libs, dists, transitivas):
         minimo = DRIVER_MINIMO.get(f)
         baixo = (minimo and numero and numero < minimo) or (not numero and maximo and int(maximo.split(".")[0]) < f)
         if baixo:
-            avisos.append(f"{', '.join(nomes[:3])} usa CUDA {f}, que pede driver {minimo or '?'} ou mais novo; " + (f"o visto e {driver}." if numero else f"o visto aceita so ate CUDA {maximo}."))
+            avisos.append(f"{', '.join(nomes[:3])} は CUDA {f} を使い、ドライバー {minimo or '?'} 以降が必要です。" + (f"現在は {driver} です。" if numero else f"現在のドライバーは CUDA {maximo} までの対応です。"))
     if len(familias) > 1:
-        avisos.append("bibliotecas de familias diferentes de CUDA convivem: " + "; ".join(f"CUDA {f}: {', '.join(x[:3])}" for f, x in sorted(familias.items())) + ". Pode ser intencional; confira.")
+        avisos.append("異なるメジャーバージョンの CUDA を使うライブラリが混在しています: " + "; ".join(f"CUDA {f}: {', '.join(x[:3])}" for f, x in sorted(familias.items())) + "。意図的な場合もありますが、確認してください。")
     if toolkit:
         fora = [n for n in diretas if n not in FAMILIA_TORCH and libs[n] and libs[n].split(".")[0] != toolkit.split(".")[0]]
         if fora:
-            avisos.append(f"{', '.join(fora)} nao combina com o CUDA {toolkit} da imagem.")
+            avisos.append(f"{', '.join(fora)} は、イメージの CUDA {toolkit} と合っていません。")
     for a in avisos:
-        print(f"  ATENCAO: {a}")
+        print(f"  注意: {a}")
     return bool(driver or toolkit)
 
 
 def le_original(caminho, visitados=None):
-    """Le o requirements original e devolve (opcoes, itens, avulsas, extras, travas).
+    """元の requirements を読み、(opcoes, itens, avulsas, extras, travas) を返す。
 
-    itens: nome normalizado -> linha para o .in, com extras, faixas de versao,
-    URL e condicoes. A trava '==' vai separada, em travas.
+    itens: 正規化した名前 -> .in 用の行。extras、バージョン範囲、
+    URL、条件を含む。'==' による固定は travas に分けて持つ。
     """
     opcoes, itens, avulsas, extras, travas = [], {}, [], {}, {}
     visitados = visitados if visitados is not None else set()
@@ -502,12 +502,12 @@ def le_original(caminho, visitados=None):
         elif linha.startswith("-e") or linha.startswith("--editable"):
             avulsas.append(linha)
         elif linha.startswith("-"):
-            continue  # demais opcoes (ex.: -c, --trusted-host) nao vao para o .in
+            continue  # その他のオプション (例: -c, --trusted-host) は .in に入れない
         else:
             try:
                 r = Requirement(linha)
             except InvalidRequirement:
-                avulsas.append(linha)  # caminho local ou URL direta
+                avulsas.append(linha)  # ローカルパスまたは直接の URL
                 continue
             n = normaliza(r.name)
             nome = r.name + (f"[{','.join(sorted(r.extras))}]" if r.extras else "")
@@ -522,28 +522,28 @@ def le_original(caminho, visitados=None):
 
 
 def mesma_versao(a, b):
-    """Compara sem a parte local: 2.5.1 e 2.5.1+cu121 sao a mesma trava."""
+    """ローカル部分を除いて比べる: 2.5.1 と 2.5.1+cu121 は同じ固定とみなす。"""
     return a == b or a == b.split("+")[0]
 
 
 def versao_so_da_imagem(versao):
-    """Ex.: 2.6.0a0+ecf3bae40a.nv25.1, das imagens da NVIDIA: nao existe em indice nenhum."""
+    """例: NVIDIA のイメージに入っている 2.6.0a0+ecf3bae40a.nv25.1。どのインデックスにも存在しない。"""
     local = versao.partition("+")[2]
     return bool(local) and not re.fullmatch(r"(pt\d+)?(cu\d+|cpu|rocm[\d.]+)", local)
 
 
 def escreve_sugestao(destino, lido, grupos, transitivas, dists):
-    """Escreve o requirements.in sugerido. Linha com '# ' na frente = fica de fora."""
+    """requirements.in の提案を書き出す。先頭が '# ' の行は対象外。"""
     opcoes, itens, avulsas, _, travas = lido
     tem_original = bool(itens)
     divergentes = set()
-    # Pacotes que ja vem prontos na imagem base, com versao que nenhum indice publica.
+    # ベースイメージに最初から入っていて、どのインデックスにも公開されていないバージョンのパッケージ。
     da_imagem = {n for _, _, _, nomes in grupos for n in nomes
                  if versao_so_da_imagem(dists[n].version) and not (itens.get(n) or {}).get("url")}
     grupos = [(c, t, a, {n: v for n, v in nomes.items() if n not in da_imagem}) for c, t, a, nomes in grupos]
 
     def linha(n, nota=""):
-        """Nome, extras e condicoes do original + a versao que esta rodando hoje."""
+        """元の名前、extras、条件 + 現在動いているバージョン。"""
         i = itens.get(n) or {"nome": dists[n].metadata["Name"], "url": None, "marca": ""}
         notas = [nota] if nota else []
         if i["url"] and not i["url"].startswith("file:"):
@@ -551,31 +551,31 @@ def escreve_sugestao(destino, lido, grupos, transitivas, dists):
         else:
             texto = f"{i['nome']}=={dists[n].version}{i['marca']}"
             if i["url"]:
-                notas.append("instalada de um arquivo local: confira a origem")
+                notas.append("ローカルファイルからインストール: 入手元を確認")
         if travas.get(n) and not mesma_versao(travas[n], dists[n].version):
-            notas.append(f"o requirements original pedia {travas[n]}")
+            notas.append(f"元の requirements では {travas[n]} を指定")
             divergentes.add(n)
         if tem_original and n not in itens:
-            notas.append("nao estava no requirements.txt")
+            notas.append("requirements.txt にはなかった")
         return texto, "; ".join(notas)
 
     saida = [
-        "# Sugestao gerada por triagem_deptry.sh. Nos grupos 3 e 4, tire o # so do que voce usa.",
-        "# Linha ativa = fica.  Linha com '# ' na frente = sai.",
-        f"# Versoes: as que estao instaladas e funcionando hoje, com Python {sys.version.split()[0]}.",
+        "# triagem_deptry_ja.sh による提案。グループ 3 と 4 は、使うものだけ # を外してください。",
+        "# # のない行 = 残す。  先頭に '# ' がある行 = 外す。",
+        f"# バージョン: 現在インストールされ動作しているもの (Python {sys.version.split()[0]})。",
     ]
     if opcoes:
-        saida += ["", "# Indices de pacotes, copiados do original"] + opcoes
+        saida += ["", "# パッケージのインデックス (元のファイルからコピー)"] + opcoes
     for tag in sorted({dists[n].version.split("+")[1] for n in FAMILIA_TORCH & set(dists) if re.search(r"\+(cu\d+|cpu)$", dists[n].version)}):
         if not any("download.pytorch.org" in o for o in opcoes):
-            saida += ["", f"# Acrescentado: o original nao dizia de onde vem o torch +{tag}, e ele nao esta no PyPI",
+            saida += ["", f"# 追加: torch +{tag} の入手先が元のファイルになく、PyPI にも存在しないため",
                       f"--extra-index-url https://download.pytorch.org/whl/{tag}"]
     if avulsas:
-        saida += ["", "# Instaladas por caminho ou URL: copiadas do original, sem analise"] + avulsas
+        saida += ["", "# パスまたは URL でインストール: 元のファイルからそのままコピー、解析はしていない"] + avulsas
     contagem = {}
     de_fora = []
     for chave, titulo, ativa, nomes in grupos:
-        if not ativa and tem_original:  # so faz sentido tirar o que estava la
+        if not ativa and tem_original:  # 外す対象になるのは、元のファイルにあったものだけ
             de_fora += [n for n in nomes if n not in itens]
             nomes = {n: v for n, v in nomes.items() if n in itens}
         contagem[chave] = len(nomes)
@@ -590,15 +590,15 @@ def escreve_sugestao(destino, lido, grupos, transitivas, dists):
     voltam = sorted(n for n in itens if n not in cobertos and n in transitivas)
     sumidas = sorted(n for n in itens if n not in cobertos and n not in transitivas and n not in SEM_ANALISE)
     if da_imagem:
-        saida += ["", "# --- JA VEM NA IMAGEM BASE, com versao propria dela: nao declare. A linha abaixo e lida pelo --gerar",
+        saida += ["", "# --- ベースイメージに独自バージョンで入っているため、書かないこと。次の行は --gerar が読み取ります",
                   "#imagem-base: " + " ".join(sorted(da_imagem))]
     if voltam:
-        saida += ["", f"# {len(voltam)} do original sao dependencias de outras: voltam sozinhas na compilacao, se preciso."]
+        saida += ["", f"# 元のファイルのうち {len(voltam)} 個は他のライブラリの依存です。必要なら --gerar で自動的に戻ります。"]
     if de_fora:
-        saida += ["", f"# {len(de_fora)} sem indicio nunca estiveram no original (vem do Dockerfile, da imagem base ou de instalacao manual):",
+        saida += ["", f"# 使用の形跡がない {len(de_fora)} 個は、元のファイルにもありません (Dockerfile、ベースイメージ、手動インストールのいずれか):",
                   "#   " + ", ".join(sorted(de_fora))]
     if sumidas:
-        saida += ["", "# --- ESTAVAM NO ORIGINAL, MAS NAO ESTAO INSTALADAS neste ambiente. Tire o # se precisar"]
+        saida += ["", "# --- 元のファイルにあるが、この環境には未インストール。必要なら # を外してください"]
         for n in sumidas:
             i = itens[n]
             versao = f" @ {i['url']}" if i["url"] else (f"=={travas[n]}" if n in travas else i["faixa"])
@@ -609,7 +609,7 @@ def escreve_sugestao(destino, lido, grupos, transitivas, dists):
 
 
 def sinal_de_uso(n, imports, pais, dists, codigo):
-    """Uma opcional que o codigo usa sem importar: por um recurso conhecido, ou por um modulo do pai que a importa."""
+    """import せずに使われているオプション依存を探す: 既知の機能の利用、または親ライブラリのモジュール経由。"""
     if n in SINAIS_DE_USO:
         for caminho, texto in codigo:
             soltas = None
@@ -619,11 +619,11 @@ def sinal_de_uso(n, imports, pais, dists, codigo):
                 if soltas is None:
                     soltas = linhas_de_texto_solto(texto)
                 if "#" not in texto[inicio:m.start()] and linha not in soltas:
-                    return f"o codigo usa {m.group(0).strip('.(')} em {caminho}:{linha}"
+                    return f"コードが {caminho}:{linha} で {m.group(0).strip('.(')} を使用"
     importa = re.compile(r"^\s*(?:from|import)\s+(?:" + "|".join(map(re.escape, sorted(imports))) + r")\b", re.M) if imports else None
     for pai in sorted(pais):
         topos = nomes_de_import(dists[pai])
-        # Modulos internos do pai que o projeto importa, como django_tables2.export.
+        # プロジェクトが import している、親ライブラリの内部モジュール (例: django_tables2.export)。
         usados = {(m, c) for c, texto in codigo for m in re.findall(r"^\s*(?:from|import)\s+([\w.]+\.[\w.]+)", texto, re.M) if m.split(".")[0] in topos}
         for modulo, caminho in sorted(usados) if importa else []:
             pasta = modulo.replace(".", "/")
@@ -632,7 +632,7 @@ def sinal_de_uso(n, imports, pais, dists, codigo):
                     try:
                         with open(dists[pai].locate_file(arq), encoding="utf-8", errors="replace") as f:
                             if importa.search(f.read()):
-                                return f"{modulo}, importado em {caminho}, a utiliza"
+                                return f"{caminho} が import する {modulo} が使用"
                     except OSError:
                         continue
     return ""
@@ -642,7 +642,7 @@ def main():
     saida = sys.argv[1] if len(sys.argv) > 1 else "deptry-antes.txt"
     raiz = sys.argv[2] if len(sys.argv) > 2 else "."
     if not os.path.isfile(saida):
-        sys.exit(f"Nao encontrei '{saida}' em {os.getcwd()}. Rode o deptry antes, nesta mesma pasta.")
+        sys.exit(f"{os.getcwd()} に '{saida}' が見つかりません。先に同じフォルダで deptry を実行してください。")
     suspeitos, arq_req = le_suspeitos(saida)
     arq_req = arq_req or os.environ.get("TRIAGEM_LISTA")
 
@@ -661,23 +661,23 @@ def main():
         textos.append((caminho, texto))
         lidos += len(texto)
         if lidos > MAX_BYTES_LIDOS:
-            print("ATENCAO: projeto muito grande; a busca de indicios parou em 200 MB e pode estar incompleta.")
+            print("注意: プロジェクトが大きすぎるため、使用の形跡の検索を 200 MB で打ち切りました。結果は不完全な可能性があります。")
             break
 
-    print(f"Python {sys.version.split()[0]} | {len(declarados)} pacotes no ambiente | {len(textos)} arquivos lidos em {os.path.abspath(raiz)}")
-    print(f"{len(suspeitos)} suspeitos: {len(raizes)} raizes, {len(transitivas)} transitivas, {len(ausentes)} nao instalados aqui")
+    print(f"Python {sys.version.split()[0]} | 環境内のパッケージ {len(declarados)} 個 | {os.path.abspath(raiz)} のファイル {len(textos)} 個を確認")
+    print(f"未使用の疑い {len(suspeitos)} 個: 直接 {len(raizes)} 個、他の依存 {len(transitivas)} 個、この環境に未インストール {len(ausentes)} 個")
     if len(ausentes) > len(suspeitos) / 3:
-        print("ATENCAO: muitos suspeitos nao estao instalados. Voce esta no container certo?")
+        print("注意: 対象の多くがインストールされていません。正しいコンテナですか?")
     if arq_req and arq_req.endswith(".toml"):
-        print(f"ATENCAO: o deptry leu '{arq_req}' e ignorou o seu requirements. Rode-o com --config apontando para um .toml vazio.")
+        print(f"注意: deptry は '{arq_req}' を読み、requirements を無視しました。--config に別の .toml を指定して実行してください。")
     pulados = re.findall(r"Skipping processing of (\S+)", open(saida, encoding="utf-8", errors="replace").read())
     if pulados:
-        print(f"ATENCAO: o deptry nao conseguiu ler {len(pulados)} arquivo(s); os imports deles nao contaram: {', '.join(pulados[:5])}")
+        print(f"注意: deptry が読めないファイルが {len(pulados)} 件あり、その import は数えられていません: {', '.join(pulados[:5])}")
     if not textos:
-        print("ATENCAO: nenhum arquivo lido. Confira a pasta do projeto.")
+        print("注意: ファイルを 1 つも読めませんでした。プロジェクトのフォルダを確認してください。")
 
     def fecho(nomes):
-        """Tudo que esses pacotes trazem junto."""
+        """これらのパッケージが必要とするものすべて (自身を含む)。"""
         vistos, fila = set(), list(nomes)
         while fila:
             n = fila.pop()
@@ -698,27 +698,27 @@ def main():
             uteis = sorted(e for e in extras if not EXTRA_DE_DESENVOLVIMENTO.search(e))
             if uteis and pai in declarados:
                 opc[pai] = uteis
-        titulo = f"{s}  [import: {', '.join(sorted(imports)[:4]) or '-'} | comandos: {', '.join(sorted(comandos)[:4]) or '-'}]"
+        titulo = f"{s}  [import: {', '.join(sorted(imports)[:4]) or '-'} | コマンド: {', '.join(sorted(comandos)[:4]) or '-'}]"
         return {"titulo": titulo, "plugins": plugins, "forte": forte, "fraca": fraca, "opc": opc}
 
     libs_gpu = analisa_gpu(dists, declarados)
     gpu_vista = relata_gpu(libs_gpu, dists, {normaliza(x) for x in transitivas})
 
-    # Em uso = o que o codigo importa + o que tem indicio proprio + o que esses trazem.
-    # Ser opcional de um pacote so conta se esse pacote tambem estiver em uso.
+    # 使用中 = コードが import するもの + 独自の形跡があるもの + それらが必要とするもの。
+    # オプション依存は、親のパッケージも使用中の場合だけ考慮する。
     fichas = {normaliza(s): analisa(s) for s in raizes + transitivas}
     nomes_raizes = {normaliza(s) for s in raizes}
     vivos = fecho(declarados - {normaliza(s) for s in suspeitos})
     codigo = [(c, x) for c, x in textos if c.endswith(".py")]
-    citadas = {}  # transitivas que perderiam todos os pais, mas aparecem no projeto
+    citadas = {}  # 要求元がすべてなくなるが、プロジェクト内に名前が出てくる依存
     mudou = True
     while mudou:
         mudou = False
-        for n in sorted(fichas, key=lambda x: x not in nomes_raizes):  # raizes primeiro
+        for n in sorted(fichas, key=lambda x: x not in nomes_raizes):  # 直接のものを先に
             f = fichas[n]
             if n in vivos:
                 continue
-            # Ser opcional de outra nao basta: so fica se houver sinal de que o recurso e usado.
+            # オプション依存というだけでは残さない。その機能を使っている形跡がある場合だけ残す。
             if not f["forte"] and n in nomes_raizes and set(f["opc"]) & vivos and "sinal" not in f:
                 f["sinal"] = sinal_de_uso(n, nomes_de_import(dists[n]), set(f["opc"]) & vivos, dists, codigo)
             if f["forte"] or f.get("sinal") or (n in nomes_raizes and n in libs_gpu):
@@ -732,45 +732,45 @@ def main():
         print(f"\n{f['titulo']}")
         for pai, extras in sorted(f["opc"].items()):
             if pai in vivos:
-                print(f"    opcional de {pai}, extra: {', '.join(extras[:4])}")
+                print(f"    {pai} のオプション依存、extra: {', '.join(extras[:4])}")
         if normaliza(f["titulo"].split("  [")[0]) in libs_gpu:
-            print("    biblioteca de GPU/CUDA: outra pode carrega-la em execucao, sem import")
+            print("    GPU/CUDA 用ライブラリ: import がなくても、実行時に他から読み込まれる可能性あり")
         if f["plugins"]:
-            print(f"    registra plugin em: {', '.join(f['plugins'][:4])}")
+            print(f"    プラグインの登録先: {', '.join(f['plugins'][:4])}")
         if f.get("sinal"):
             print(f"    {f['sinal']}")
         for linha in f["forte"][:MAX_OCORRENCIAS]:
             print(f"    {linha}")
         if len(f["forte"]) > MAX_OCORRENCIAS:
-            print(f"    ... e mais {len(f['forte']) - MAX_OCORRENCIAS} ocorrencias")
+            print(f"    ... ほか {len(f['forte']) - MAX_OCORRENCIAS} 件")
         if f["fraca"]:
-            print(f"    so citada em comentario/documentacao: {f['fraca'][0]}")
+            print(f"    コメントまたは文書内の記述のみ: {f['fraca'][0]}")
 
     com = [f for n, f in fichas.items() if n in nomes_raizes and n in vivos]
     so_opcionais = {n for n, f in fichas.items() if n in nomes_raizes and n not in vivos and (set(f["opc"]) & vivos or f["plugins"])}
     sem = [f for n, f in fichas.items() if n in nomes_raizes and n not in vivos and n not in so_opcionais]
-    print(f"\n=== COM INDICIO DE USO: conferir antes de decidir ({len(com)}) ===")
+    print(f"\n=== 使用の形跡あり: 判断の前に要確認 ({len(com)} 個) ===")
     for f in com:
         imprime(f)
     if citadas:
-        print(f"\n=== TRANSITIVAS CITADAS NO PROJETO: declare se o uso for real ({len(citadas)}) ===")
+        print(f"\n=== プロジェクト内に記述がある間接的な依存: 実際に使うなら requirements.in に記載 ({len(citadas)} 個) ===")
         for f in citadas.values():
             imprime(f)
-    print(f"\n=== SO OPCIONAIS: ninguem exige, e nao ha sinal de uso ({len(so_opcionais)}) ===")
+    print(f"\n=== オプション依存のみ: 必須とするものがなく、使用の形跡もなし ({len(so_opcionais)} 個) ===")
     for n in sorted(so_opcionais):
         imprime(fichas[n])
-    print(f"\n=== SEM INDICIO: candidatas a sair, sujeitas ao teste final ({len(sem)}) ===")
+    print(f"\n=== 使用の形跡なし: 削除候補、最終テストで要確認 ({len(sem)} 個) ===")
     for f in sem:
         print(f"  {f['titulo']}")
         if f["fraca"]:
-            print(f"    so citada em comentario/documentacao: {f['fraca'][0]}")
-    print(f"\n=== TRANSITIVAS: nao declare; entram ou saem com quem as exige ({len(transitivas) - len(citadas)}) ===")
+            print(f"    コメントまたは文書内の記述のみ: {f['fraca'][0]}")
+    print(f"\n=== 間接的な依存: 記載は不要。必要とする側と一緒に残るか、外れる ({len(transitivas) - len(citadas)} 個) ===")
     print("  " + (", ".join(t for t in transitivas if normaliza(t) not in citadas) or "-"))
     usados = sorted(declarados - {normaliza(s) for s in suspeitos})
-    print(f"\n=== IMPORTADAS NO CODIGO ({len(usados)}) ===")
+    print(f"\n=== コードで import されているもの ({len(usados)} 個) ===")
     print("  " + (", ".join(usados) or "-"))
     if ausentes:
-        print(f"\n=== NAO INSTALADAS AQUI ({len(ausentes)}) ===\n  " + ", ".join(ausentes))
+        print(f"\n=== この環境に未インストール ({len(ausentes)} 個) ===\n  " + ", ".join(ausentes))
 
     destino = os.environ.get("TRIAGEM_SUGESTAO")
     if not destino:
@@ -781,21 +781,21 @@ def main():
     _, itens, _, extras_pedidos, _ = lido
 
     def vem_por_extra(n, f):
-        """Ex.: uvloop, quando o original pede uvicorn[standard]."""
+        """例: 元のファイルが uvicorn[standard] を指定している場合の uvloop。"""
         return n not in itens and any({normaliza(e) for e in ex} & extras_pedidos.get(p, set()) for p, ex in f["opc"].items())
 
     def nota_citada(f):
         locais = [":".join(o.split(":", 2)[:2]) for o in f["forte"]]
-        # O indicio mais util primeiro: codigo e execucao antes de configuracao.
+        # 最も役立つ形跡を先に: 設定ファイルよりもコードと実行ファイルを優先する。
         locais.sort(key=lambda x: not re.search(r"(\.py|\.sh|Dockerfile[^/]*|compose[^/]*\.ya?ml):", x))
         if locais and all(ARQUIVO_DE_TESTE.search(x) for x in locais):
-            return f"so em testes ({locais[0]}): considere requirements-dev.in"
+            return f"テストのみ ({locais[0]}): requirements-dev.in への移動を検討"
         fora = next((x for x in locais if not ARQUIVO_DE_TESTE.search(x)), None)
-        return f"citada em {fora}" if fora else f["sinal"]
+        return f"{fora} に記述" if fora else f["sinal"]
 
     def nota_opcional(f):
         pais = sorted(p for p in f["opc"] if p in vivos)[:3]
-        return "opcional de " + ", ".join(pais) if pais else f"registra plugin em {', '.join(f['plugins'][:2])}"
+        return ", ".join(pais) + " のオプション依存" if pais else f"プラグインの登録先: {', '.join(f['plugins'][:2])}"
 
     def nota_gpu(n):
         return f"CUDA {libs_gpu[n]}" if libs_gpu.get(n) else "GPU"
@@ -806,7 +806,7 @@ def main():
             so_mortas = json.load(f)["so_mortas"]
 
     def so_o_import(n, onde):
-        """O unico indicio da biblioteca sao os proprios imports sem uso?"""
+        """このライブラリの形跡は、未使用の import だけか?"""
         f = fichas.get(n)
         return n in usados or (n in nomes_raizes and f["forte"] and not f["plugins"]
                                and all(":".join(o.split(":", 2)[:2]) in onde for o in f["forte"]))
@@ -816,34 +816,34 @@ def main():
     fortes = {n: nota_citada(f) for n, f in vivas.items() if f["forte"] or f.get("sinal")}
     fortes.update({n: nota_citada(f) for n, f in citadas.items() if n not in so_mortas})
     grupos = [
-        ("importadas", "1. IMPORTADAS NO CODIGO: ficam", True, {n: nota_gpu(n) if n in libs_gpu else "" for n in usados if n not in so_mortas}),
-        ("so_mortas", "1b. IMPORTADAS, MAS SEM USO: ficam ate voce tirar o import. Depois rode a triagem de novo", True,
-         {n: "sem uso em " + ", ".join(onde[:2]) + (f" e mais {len(onde) - 2}" if len(onde) > 2 else "") for n, onde in so_mortas.items()}),
-        ("citadas", "2. CITADAS NO PROJETO: ficam", True, fortes),
-        ("opcionais", "3. SO OPCIONAIS: fora, porque ninguem exige. Tire o # se voce usa o recurso", False,
+        ("importadas", "1. コードで import されている: 残す", True, {n: nota_gpu(n) if n in libs_gpu else "" for n in usados if n not in so_mortas}),
+        ("so_mortas", "1b. import されているが未使用: import を削除するまで残す。削除後、仕分けをやり直してください", True,
+         {n: ", ".join(onde[:2]) + (f" ほか {len(onde) - 2} 件" if len(onde) > 2 else "") + " で未使用" for n, onde in so_mortas.items()}),
+        ("citadas", "2. プロジェクト内に記述がある: 残す", True, fortes),
+        ("opcionais", "3. オプション依存のみ: 必須とするものがないため外す。その機能を使うなら # を外してください", False,
          {n: nota_opcional(fichas[n]) for n in so_opcionais if n not in so_mortas and not vem_por_extra(n, fichas[n])}),
-        ("gpu", "GPU/CUDA SEM IMPORT: ficam, porque outras podem carrega-las em execucao" if gpu_vista else
-         "GPU/CUDA SEM IMPORT: ficam por seguranca. A GPU NAO foi vista aqui; se o sistema roda so em CPU, ponha #", True,
+        ("gpu", "import のない GPU/CUDA 用: 実行時に他から読み込まれる可能性があるため残す" if gpu_vista else
+         "import のない GPU/CUDA 用: 念のため残す。ここでは GPU が見つからなかったため、CPU だけで動かすなら # を付けてください", True,
          {n: nota_gpu(n) for n in vivas if n in libs_gpu and n not in fortes}),
-        ("sem", "4. SEM INDICIO: fora. Tire o # das que quiser manter", False,
+        ("sem", "4. 使用の形跡なし: 外す。残したいものは # を外してください", False,
          {n: "" for n in fichas if n in nomes_raizes and n not in vivos and n not in so_opcionais and n not in so_mortas}),
     ]
     c, orig, voltam, sumidas, avulsas, divergentes, da_imagem = escreve_sugestao(
         destino, lido, grupos, {normaliza(x) for x in transitivas}, dists)
-    print("\n=== SUGESTAO DE requirements.in ===")
-    print(f"  ativas: {c['importadas']} importadas" + (f" + {c['so_mortas']} importadas sem uso" if c["so_mortas"] else "") + f" + {c['citadas']} citadas"
-          + (f" + {c['gpu']} de GPU sem import" if c["gpu"] else ""))
-    print(f"  comentadas: {c['opcionais']} so opcionais + {c['sem']} sem indicio")
+    print("\n=== requirements.in の提案 ===")
+    print(f"  残す: import あり {c['importadas']}" + (f" + 未使用の import のみ {c['so_mortas']}" if c["so_mortas"] else "") + f" + 記述あり {c['citadas']}"
+          + (f" + import のない GPU 用 {c['gpu']}" if c["gpu"] else ""))
+    print(f"  外す (# 付き): オプション依存のみ {c['opcionais']} + 形跡なし {c['sem']}")
     if orig:
-        print(f"  o requirements original tinha {orig} pacotes; {voltam} sao dependencias de outras e {sumidas} nao estao instalados")
+        print(f"  元の requirements は {orig} 個。うち {voltam} 個は他のライブラリの依存、{sumidas} 個は未インストール")
     else:
-        print("  ATENCAO: requirements original nao encontrado; extras como [standard] nao foram recuperados. Use --requisitos ARQUIVO.")
+        print("  注意: 元の requirements が見つからず、[standard] などの extras を復元できませんでした。--requisitos ファイル で指定してください。")
     if divergentes:
-        print(f"  ATENCAO: {len(divergentes)} com versao instalada diferente da pedida no original; vale a instalada: {', '.join(divergentes[:6])}")
+        print(f"  注意: {len(divergentes)} 個は、インストール済みのバージョンが元の指定と異なります。インストール済みの方を採用します: {', '.join(divergentes[:6])}")
     if da_imagem:
-        print(f"  ja vem na imagem base, com versao propria dela: {', '.join(da_imagem)}")
+        print(f"  ベースイメージに独自バージョンで入っているもの: {', '.join(da_imagem)}")
     if avulsas:
-        print(f"  {avulsas} instalada(s) por caminho ou URL foram copiadas sem analise")
+        print(f"  パスまたは URL でインストールされた {avulsas} 個は、解析せずにそのままコピーしました")
 
 
 if __name__ == "__main__":
@@ -852,11 +852,11 @@ FIM_TRIAGEM
 
 # ----------------------------------------------------------- mapa_imports.py
 cat > "$INTERNO/mapa_imports.py" <<'FIM_MAPA'
-"""Mapeia todos os imports dos .py do projeto e separa os que ninguem usa.
+"""プロジェクト内の .py の import をすべて一覧にし、使われていないものを抜き出す。
 
-O ruff (F401) diz o que nao e usado DENTRO de cada arquivo. Aqui isso e cruzado com
-o resto do projeto, para nao sugerir a retirada do que outro arquivo aproveita ou do
-que age so por ser importado. So le arquivos: nao apaga nem altera nada.
+ruff (F401) は「各ファイルの中で」使われていないものを示す。ここではそれを
+プロジェクト全体と照合し、他のファイルが利用しているものや、import されるだけで
+働くものを削除候補にしないようにする。ファイルを読むだけで、削除も変更もしない。
 """
 import ast
 import io
@@ -866,12 +866,13 @@ import re
 import sys
 import sysconfig
 import tokenize
+import unicodedata
 from types import SimpleNamespace
 
 import triagem_deptry as base
 
-USADO, MORTO, EXCECAO, SEM_MOTIVO = "usado", "SEM USO", "excecao", "SEM MOTIVO"
-# Importar ja faz o trabalho; o nome nunca aparece no codigo.
+USADO, MORTO, EXCECAO, SEM_MOTIVO = "使用中", "未使用", "例外", "理由なし"
+# import するだけで機能するもの。名前はコード中に現れない。
 AGEM_AO_IMPORTAR = {
     "readline", "rlcompleter", "gevent", "eventlet", "mpl_toolkits", "sklearn.experimental", "tensorflow_text",
     "intel_extension_for_pytorch", "unsloth", "pillow_heif", "pillow_avif", "scienceplots", "japanize_matplotlib",
@@ -883,17 +884,17 @@ NAO_E_MOTIVO = re.compile(
 
 
 def e_padrao(topo):
-    """O modulo ja vem com o Python?"""
+    """Python 標準のモジュールか?"""
     if hasattr(sys, "stdlib_module_names"):
         return topo in sys.stdlib_module_names
-    pasta = sysconfig.get_paths()["stdlib"]  # Python 3.8 e 3.9
+    pasta = sysconfig.get_paths()["stdlib"]  # Python 3.8 と 3.9
     return (topo in sys.builtin_module_names or os.path.exists(os.path.join(pasta, topo + ".py"))
             or os.path.isdir(os.path.join(pasta, topo))
             or any(a.startswith(topo + ".") for a in os.listdir(os.path.join(pasta, "lib-dynload"))))
 
 
 class Nome:
-    """Um nome trazido por um comando de import."""
+    """import 文で取り込まれる 1 つの名前。"""
 
     def __init__(self, comando, alias, no_try, so_tipos, bloco):
         self.comando, self.alias, self.no_try, self.so_tipos, self.bloco = comando, alias, no_try, so_tipos, bloco
@@ -911,7 +912,7 @@ class Nome:
 
 
 def imports_por_texto(texto):
-    """Plano B para arquivo com erro de sintaxe: acha as linhas de import sem entender o codigo."""
+    """構文エラーのあるファイル用の代替手段: コードを解釈せずに import の行を探す。"""
     achados = []
     for i, linha in enumerate(texto.splitlines(), 1):
         m = re.match(r"\s*(?:from\s+(\w+)[\w.]*\s+import\b|import\s+([\w., ]+))", linha)
@@ -934,7 +935,7 @@ class Arquivo:
         self.modulo = partes[-2] if partes[-1] == "__init__" and len(partes) > 1 else partes[-1]
 
     def _visita(self, arvore):
-        fila = [(arvore, False, False, None)]  # (no, dentro de try, dentro de if TYPE_CHECKING, comandos do bloco)
+        fila = [(arvore, False, False, None)]  # (ノード, try の中か, if TYPE_CHECKING の中か, 同じブロックの文)
         while fila:
             no, no_try, so_tipos, bloco = fila.pop()
             if isinstance(no, (ast.Import, ast.ImportFrom)):
@@ -955,7 +956,7 @@ class Arquivo:
         self.nomes.sort(key=lambda n: (n.linha, n.comando.col_offset, n.comando.names.index(n.alias)))
 
     def comentario(self, inicio, fim):
-        """Texto dos comentarios nessas linhas, sem o noqa e afins: o motivo da excecao."""
+        """該当行のコメントから noqa などを除いたもの。これが例外の理由になる。"""
         achados = []
         try:
             for t in tokenize.generate_tokens(io.StringIO(self.texto).readline):
@@ -964,7 +965,7 @@ class Arquivo:
         except (tokenize.TokenError, IndentationError):
             pass
         resto = NAO_E_MOTIVO.sub(" ", " ".join(achados)).strip(" -:;,.()")
-        return resto if len(re.findall(r"[^\W\d_]", resto)) >= 3 else ""
+        return resto if len(re.findall(r"[^\W\d_]", resto)) >= 3 or re.search(r"[ぁ-んァ-ヶ一-龠々]{2}", resto) else ""
 
 
 def importados_no_notebook(texto):
@@ -984,7 +985,7 @@ class Projeto:
         for caminho, texto in base.arquivos(raiz):
             if caminho.endswith(".py"):
                 self.arquivos[caminho] = Arquivo(caminho, texto)
-            elif caminho.endswith(".ipynb"):  # notebook conta como uso, mas nao entra no mapa
+            elif caminho.endswith(".ipynb"):  # ノートブックは「使用」とみなすが、一覧には載せない
                 self.em_notebook |= importados_no_notebook(texto)
         self.ilegiveis = {c: a.erro for c, a in self.arquivos.items() if a.erro}
         self.provedores = {}
@@ -997,7 +998,7 @@ class Projeto:
             self.locais |= {("/".join(partes[:i]), p) for i, p in enumerate(partes)}
 
     def do_projeto(self, arquivo, nome):
-        """O modulo importado e deste projeto? Na duvida entre os dois, vale o projeto."""
+        """import されたモジュールはこのプロジェクトのものか? 判断できない場合はプロジェクト側とみなす。"""
         if not nome.topo:
             return True
         pasta = os.path.dirname(arquivo.caminho)
@@ -1012,16 +1013,16 @@ class Projeto:
 
     def origem(self, arquivo, nome):
         if self.do_projeto(arquivo, nome):
-            return "do projeto"
+            return "プロジェクト内"
         if e_padrao(nome.topo):
-            return "padrao do Python"
+            return "Python 標準"
         libs = sorted(self.provedores.get(nome.topo, ()))
         if not libs:
-            return "NAO INSTALADA"
-        return f"biblioteca {libs[0]}" if len(libs) == 1 else f"uma de {len(libs)} bibliotecas"
+            return "未インストール"
+        return f"ライブラリ {libs[0]}" if len(libs) == 1 else f"{len(libs)} 個のライブラリのいずれか"
 
     def indexa(self):
-        """Quem pega nomes de quem. Compara so o fim do caminho do modulo: na duvida, conta como uso."""
+        """どのファイルがどこから名前を取り込んでいるか。モジュールパスの末尾だけを比べ、迷う場合は「使用」とみなす。"""
         self.pegam, self.acessam = {}, {}
         for c, a in self.arquivos.items():
             for n in a.nomes:
@@ -1031,7 +1032,7 @@ class Projeto:
                 self.acessam.setdefault(par, set()).add(c)
 
     def outro_usa(self, arquivo, nome):
-        """(onde, usa mesmo?) de outro arquivo que pega este nome a partir daqui."""
+        """この名前をここから取り込んでいる別ファイルの (場所, 実際に使っているか)。"""
         pegam = [(c, n) for alvo in (nome.local, "*") for c, n in self.pegam.get((arquivo.modulo, alvo), []) if c != arquivo.caminho]
         for c, n in pegam:
             if n.estado != MORTO:
@@ -1043,30 +1044,30 @@ class Projeto:
 
 
 def razao_para_cuidado(p, a, n):
-    """Por que este import, embora sem uso no arquivo, pode estar vivo. Vazio se nao houver razao."""
+    """ファイル内では未使用でも、この import が実は必要かもしれない理由。なければ空文字。"""
     outro, _ = p.outro_usa(a, n)
     if outro:
-        return f"{outro} pega '{n.local}' daqui, mas tambem nao usa: tire la primeiro"
+        return f"{outro} がここから '{n.local}' を取り込んでいますが、そちらでも未使用です。先にそちらを削除してください"
     if a.caminho.endswith("__init__.py"):
-        return "esta num __init__.py: pode ser a fachada do pacote. Se for, declare em __all__"
+        return "__init__.py 内にあり、パッケージの公開窓口かもしれません。その場合は __all__ に書いてください"
     if n.no_try:
-        return "esta num try: pode servir so para testar se a biblioteca existe"
+        return "try の中にあり、ライブラリの有無を調べるためだけのものかもしれません"
     if n.local in a.argumentos and base.ARQUIVO_DE_TESTE.search(a.caminho):
-        return "e argumento de um teste: parece fixture do pytest"
-    # Se o mesmo modulo continua importado aqui, tirar este nome nao muda efeito nenhum.
+        return "テストの引数になっており、pytest の fixture と思われます"
+    # 同じモジュールが引き続きここで import されるなら、この名前を外しても影響はない。
     if any(o is not n and o.estado == USADO and o.modulo == n.modulo for o in a.nomes):
         return ""
     if any(n.completo == x or n.completo.startswith(x + ".") for x in AGEM_AO_IMPORTAR):
-        return "costuma agir so por ser importado"
+        return "import するだけで機能することが多いライブラリです"
     if n.topo == "torch" and any(o.topo in USAM_CUDA_DO_TORCH for o in a.nomes):
-        return "pode estar aqui para carregar o CUDA antes de outra biblioteca"
+        return "他のライブラリより先に CUDA を読み込むためのものかもしれません"
     if p.do_projeto(a, n):
-        return "e um modulo do seu projeto: tire so se ele nao registra nem executa nada ao ser importado"
+        return "プロジェクト内のモジュールです。import 時に登録や実行を何も行わない場合のみ削除してください"
     return ""
 
 
 def analisa(raiz, dists, com_noqa, sem_noqa):
-    """com_noqa: achados do ruff respeitando os noqa. sem_noqa: ignorando-os."""
+    """com_noqa: noqa を尊重した ruff の結果。sem_noqa: noqa を無視した結果。"""
     p = Projeto(raiz, dists)
 
     def marca(achados, estado):
@@ -1087,24 +1088,24 @@ def analisa(raiz, dists, com_noqa, sem_noqa):
                     break
 
     marca(com_noqa, MORTO)
-    marca(sem_noqa, SEM_MOTIVO)  # so sobram os que um noqa escondia
+    marca(sem_noqa, SEM_MOTIVO)  # ここで残るのは noqa で隠れていたものだけ
     p.indexa()
     mudou = True
-    while mudou:  # a.py pega de b.py, que pega de c.py
+    while mudou:  # a.py が b.py から、b.py が c.py から取り込む場合
         mudou = False
         for a in p.arquivos.values():
             for n in a.nomes:
                 if n.estado == MORTO:
                     onde, usa = p.outro_usa(a, n)
                     if usa:
-                        n.estado, n.motivo, mudou = USADO, f"por {onde}", True
+                        n.estado, n.motivo, mudou = USADO, f"{onde} で使用", True
     for a in p.arquivos.values():
         for n in a.nomes:
             if n.estado == MORTO:
                 n.cuidado = razao_para_cuidado(p, a, n)
-    p.uso = {}  # biblioteca -> {"vivos": [...], "mortos": [...]}
+    p.uso = {}  # ライブラリ -> {"vivos": [...], "mortos": [...]}
     for c, a in p.arquivos.items():
-        for n in a.por_texto:  # arquivo ilegivel: na duvida, conta como uso
+        for n in a.por_texto:  # 読めないファイル: 迷う場合は「使用」とみなす
             for b in p.bibliotecas(a, n):
                 p.uso.setdefault(b, {"vivos": [], "mortos": []})["vivos"].append(f"{c}:{n.linha}")
         for n in a.nomes:
@@ -1113,32 +1114,37 @@ def analisa(raiz, dists, com_noqa, sem_noqa):
     for b, u in p.uso.items():
         if any(b in p.provedores.get(t, ()) for t in p.em_notebook):
             u["vivos"].append("notebook")
-    # Importadas, mas sem uso: todo import delas esta morto.
+    # import されているが未使用: その import がすべて使われていないもの。
     p.so_mortas = {b: u["mortos"] for b, u in p.uso.items() if u["mortos"] and not u["vivos"]}
     return p
 
 
+def alinha(texto, largura):
+    """全角文字を 2 桁として数え、列をそろえる。"""
+    return texto + " " * (largura - sum(2 if unicodedata.east_asian_width(x) in "WF" else 1 for x in texto))
+
+
 def escreve_mapa(p, destino):
-    s = ["MAPA DE IMPORTS: todos os import e from dos arquivos .py", ""]
+    s = ["IMPORT 一覧: .py ファイル内のすべての import と from", ""]
     for c, a in sorted(p.arquivos.items()):
         if not a.nomes:
             continue
         s.append(c)
-        s += [f"  linha {n.linha:<5} {n.estado:<10}  {n.prefixo + n.texto:<50}  {p.origem(a, n)}" + (f"  ({n.motivo})" if n.motivo else "") for n in a.nomes]
+        s += [f"  {n.linha:>5} 行目  {alinha(n.estado, 8)}  {n.prefixo + n.texto:<50}  {p.origem(a, n)}" + (f"  ({n.motivo})" if n.motivo else "") for n in a.nomes]
         s.append("")
-    s += ["POR BIBLIOTECA (vezes em que e importada)", ""]
+    s += ["ライブラリ別 (import されている回数)", ""]
     for b, u in sorted(p.uso.items()):
-        s.append(f"  {b:<30} {len(u['vivos']):>4} em uso, {len(u['mortos']):>4} sem uso" + ("   <- so imports sem uso" if b in p.so_mortas else ""))
+        s.append(f"  {b:<30} 使用中 {len(u['vivos']):>4}, 未使用 {len(u['mortos']):>4}" + ("   <- 未使用の import のみ" if b in p.so_mortas else ""))
     with open(destino, "w", encoding="utf-8") as f:
         f.write("\n".join(s) + "\n")
 
 
 def escreve_tarefas(p, destino):
-    """Lista de tarefas, por arquivo e linha. Devolve (para tirar, para conferir, sem motivo)."""
+    """ファイルと行ごとの作業リスト。(削除するもの, 要確認, 理由なし) の件数を返す。"""
     tirar, conferir, conta = [], [], {"tirar": 0, "conferir": 0}
     for c, a in sorted(p.arquivos.items()):
         grupos = {}
-        # Comandos de import em que nenhum nome e usado: podem sair inteiros.
+        # どの名前も使われていない import 文: 文ごと削除できる。
         inteiros = {id(n.comando) for n in a.nomes} - {id(n.comando) for n in a.nomes if n.estado != MORTO}
         for n in a.nomes:
             if n.estado == MORTO:
@@ -1150,42 +1156,42 @@ def escreve_tarefas(p, destino):
                     continue
                 conta["conferir" if com_cuidado else "tirar"] += len(nomes)
                 todos = [n for n in a.nomes if n.comando is nomes[0].comando]
-                linhas.append(f"  [ ] linha {linha}: {nomes[0].prefixo}{', '.join(n.texto for n in todos)}")
+                linhas.append(f"  [ ] {linha} 行目: {nomes[0].prefixo}{', '.join(n.texto for n in todos)}")
                 if len(nomes) < len(todos):
-                    linhas.append(f"        tire so: {', '.join(n.texto for n in nomes)}")
+                    linhas.append(f"        これだけ削除: {', '.join(n.texto for n in nomes)}")
                 elif nomes[0].bloco and all(id(x) in inteiros for x in nomes[0].bloco):
-                    linhas.append("        o bloco fica vazio e o arquivo quebra: ponha um pass no lugar")
+                    linhas.append("        ブロックが空になりエラーになります。代わりに pass を書いてください")
                 if cuidado:
-                    linhas.append(f"        por que conferir: {cuidado}")
+                    linhas.append(f"        確認が必要な理由: {cuidado}")
                 presas = sorted({b for n in nomes for b in p.bibliotecas(a, n) if b in p.so_mortas})
                 if presas:
-                    linhas.append(f"        nada mais no projeto usa: {', '.join(presas)}")
+                    linhas.append(f"        プロジェクト内で他に使っている箇所がないライブラリ: {', '.join(presas)}")
             if linhas:
                 lista += [c] + linhas + [""]
-    sem_motivo = [f"  [ ] {c}, linha {n.linha}: {n.prefixo}{n.texto}" for c, a in sorted(p.arquivos.items()) for n in a.nomes if n.estado == SEM_MOTIVO]
+    sem_motivo = [f"  [ ] {c} の {n.linha} 行目: {n.prefixo}{n.texto}" for c, a in sorted(p.arquivos.items()) for n in a.nomes if n.estado == SEM_MOTIVO]
     s = []
     if tirar:
-        s += [f"=== 1. SEM USO: comente, teste o sistema e depois apague ({conta['tirar']}) ===", ""] + tirar
+        s += [f"=== 1. 未使用: コメントアウトし、システムをテストしてから削除 ({conta['tirar']} 件) ===", ""] + tirar
     if conferir:
-        s += [f"=== 2. SEM USO NO ARQUIVO, MAS PODE ESTAR VIVO: confira antes ({conta['conferir']}) ===", ""] + conferir
+        s += [f"=== 2. ファイル内では未使用だが、必要な可能性あり: 先に要確認 ({conta['conferir']} 件) ===", ""] + conferir
     if sem_motivo:
-        s += [f"=== 3. EXCECOES SEM MOTIVO: escreva o motivo depois do noqa ({len(sem_motivo)}) ===",
-              "  Exemplo: import x  # noqa: F401  # registra os modelos", ""] + sem_motivo + [""]
+        s += [f"=== 3. 理由のない例外: noqa の後に理由を書いてください ({len(sem_motivo)} 件) ===",
+              "  例: import x  # noqa: F401  # モデルを登録するため", ""] + sem_motivo + [""]
     if p.ilegiveis:
-        s += [f"=== ARQUIVOS COM ERRO DE SINTAXE: conserte antes de seguir ({len(p.ilegiveis)}) ===",
-              "  Se voce acabou de comentar um import, o bloco pode ter ficado vazio: ponha um pass no lugar.", ""]
+        s += [f"=== 構文エラーのあるファイル: 先に修正してください ({len(p.ilegiveis)} 件) ===",
+              "  import をコメントアウトした直後なら、ブロックが空になった可能性があります。代わりに pass を書いてください。", ""]
         s += [f"  {c}: {m}" for c, m in sorted(p.ilegiveis.items())] + [""]
     if p.so_mortas:
-        s += [f"=== BIBLIOTECAS IMPORTADAS, MAS SEM USO ({len(p.so_mortas)}) ===", "  " + ", ".join(sorted(p.so_mortas)), ""]
+        s += [f"=== import されているが未使用のライブラリ ({len(p.so_mortas)} 件) ===", "  " + ", ".join(sorted(p.so_mortas)), ""]
     if not (tirar or conferir or sem_motivo or p.ilegiveis):
-        s = ["Nenhum import sem uso pendente. Pode seguir para a triagem.", ""] + s
+        s = ["未対応の未使用 import はありません。仕分けに進めます。", ""] + s
     with open(destino, "w", encoding="utf-8") as f:
         f.write("\n".join(s))
     return conta["tirar"], conta["conferir"], len(sem_motivo)
 
 
 def confere_lista(p, novo, da_imagem):
-    """Bibliotecas fora da lista final que algum .py ainda importa: (quebram, so avisam)."""
+    """最終リストにないのに .py がまだ import しているライブラリ: (停止の原因になるもの, 警告のみ)。"""
     presentes = base.le_requisitos(novo) | {base.normaliza(x) for x in da_imagem} | base.SEM_ANALISE
     quebram, avisam = {}, {}
     for c, a in p.arquivos.items():
@@ -1199,7 +1205,7 @@ def confere_lista(p, novo, da_imagem):
 
 
 def por_que_ficou(p, raiz, dists, novo):
-    """Para cada pacote da lista final, o caminho ate o codigo: (linhas, avisos sobre imports comentados)."""
+    """最終リストの各パッケージについて、コードに至るまでの経路: (理由, コメントアウトされた import)。"""
     _, itens, _, extras, _ = base.le_original(os.path.join(raiz, "requirements.in"))
     presentes = {n for n in base.le_requisitos(novo) if n in dists}
     exige, _ = base.relacoes(dists, extras)
@@ -1207,11 +1213,11 @@ def por_que_ficou(p, raiz, dists, novo):
     def raiz_de(n):
         u = p.uso.get(n, {"vivos": [], "mortos": []})
         if u["vivos"]:
-            return f"(importada em {u['vivos'][0]})"
-        return f"(importada sem uso em {u['mortos'][0]})" if u["mortos"] else "(esta no requirements.in, sem import)"
+            return f"({u['vivos'][0]} で import)"
+        return f"({u['mortos'][0]} に未使用の import)" if u["mortos"] else "(requirements.in に記載、import なし)"
 
     motivo = {}
-    # Primeiro as que o codigo usa: assim o caminho mostrado chega ao codigo sempre que existir um.
+    # コードが使うものを先に処理する。これで、経路があれば必ずコードまでたどって表示できる。
     fila = sorted((n for n in itens if n in presentes), key=lambda n: (not p.uso.get(n, {}).get("vivos"), n))
     for n in fila:
         motivo[n] = raiz_de(n)
@@ -1246,14 +1252,14 @@ def main():
         pendentes = sum(n.estado == MORTO for a in p.arquivos.values() for n in a.nomes)
         with open(os.path.join(interno, "avisos.txt"), "w", encoding="utf-8") as f:
             if pendentes:
-                f.write(f"ATENCAO: ainda ha {pendentes} import(s) sem uso. As bibliotecas deles ficaram na lista. Veja com --imports.\n")
+                f.write(f"注意: 未使用の import がまだ {pendentes} 件あります。該当するライブラリはリストに残しました。--imports で確認できます。\n")
             if p.ilegiveis:
-                f.write(f"ATENCAO: {len(p.ilegiveis)} arquivo(s) .py com erro de sintaxe: {', '.join(sorted(p.ilegiveis)[:5])}\n")
+                f.write(f"注意: 構文エラーのある .py が {len(p.ilegiveis)} 件あります: {', '.join(sorted(p.ilegiveis)[:5])}\n")
             for b, onde in sorted(avisam.items()):
-                f.write(f"ATENCAO: {b} saiu, mas ainda aparece em teste ou dentro de um try: {', '.join(onde[:3])}\n")
+                f.write(f"注意: {b} は削除されますが、テストまたは try の中にまだ残っています: {', '.join(onde[:3])}\n")
         motivo, comentados = por_que_ficou(p, raiz, dists, novo)
         with open(os.path.join(saida, "por-que-ficou.txt"), "w", encoding="utf-8") as f:
-            f.write("Por que cada pacote esta na lista final. A seta quer dizer: exigida por.\n\n")
+            f.write("各パッケージが最終リストに残った理由。矢印 A <- B は「A は B に必要とされている」の意味。\n\n")
             for n, m in sorted(motivo.items()):
                 f.write(f"{n} {m}\n")
         with open(os.path.join(interno, "comentados.txt"), "w", encoding="utf-8") as f:
@@ -1262,7 +1268,7 @@ def main():
         if quebram:
             with open(os.path.join(saida, "bloqueio.txt"), "w", encoding="utf-8") as f:
                 for b, onde in sorted(quebram.items()):
-                    f.write(f"  {b}: importada em {', '.join(onde[:5])}" + (f" e mais {len(onde) - 5}" if len(onde) > 5 else "") + "\n")
+                    f.write(f"  {b}: {', '.join(onde[:5])} で import" + (f" ほか {len(onde) - 5} 件" if len(onde) > 5 else "") + "\n")
         return
     escreve_mapa(p, os.path.join(saida, "imports-mapa.txt"))
     tirar, conferir, sem_motivo = escreve_tarefas(p, os.path.join(saida, "imports-a-revisar.txt"))
@@ -1270,9 +1276,9 @@ def main():
     with open(os.path.join(interno, "imports.json"), "w", encoding="utf-8") as f:
         json.dump({"so_mortas": p.so_mortas, "pendentes": tirar + conferir + len(p.ilegiveis)}, f)
     with open(os.path.join(interno, "resumo-imports.txt"), "w", encoding="utf-8") as f:
-        f.write(f"{total} imports em {sum(bool(a.nomes) for a in p.arquivos.values())} arquivos .py: "
-                f"{tirar} sem uso, {conferir} para conferir, {sem_motivo} excecao(oes) sem motivo"
-                + (f", {len(p.ilegiveis)} arquivo(s) com erro de sintaxe" if p.ilegiveis else "") + "\n")
+        f.write(f".py ファイル {sum(bool(a.nomes) for a in p.arquivos.values())} 個に import {total} 件: "
+                f"未使用 {tirar} 件、要確認 {conferir} 件、理由のない例外 {sem_motivo} 件"
+                + (f"、構文エラーのあるファイル {len(p.ilegiveis)} 件" if p.ilegiveis else "") + "\n")
 
 
 if __name__ == "__main__":
@@ -1280,13 +1286,13 @@ if __name__ == "__main__":
 FIM_MAPA
 
 # ---------------------------------------------------------------- dentro.sh
-# Roda no ambiente analisado. E sh puro, porque a imagem pode nao ter bash.
+# 解析対象の環境内で動く。イメージに bash がない場合があるため、純粋な sh で書いている。
 cat > "$INTERNO/dentro.sh" <<'FIM_DENTRO'
 #!/bin/sh
 set -eu
 PROJ=${1:?}; OUT=${2:?}; PY=${3:-}; DONO=${4:-}; REQ=${5:-}; MODO=${6:-triar}
 INT="$OUT/interno"; FERR="$INT/ferramentas"
-falha() { echo "ERRO: $*" >&2; exit 1; }
+falha() { echo "エラー: $*" >&2; exit 1; }
 limpa() {
   rm -rf "${INT:?}/ferramentas" "${INT:?}/temporarios"
   if [ "$(id -u)" = 0 ] && [ -n "$DONO" ]; then chown -R "$DONO" "${OUT:?}"; fi
@@ -1299,16 +1305,16 @@ if [ -z "$PY" ]; then
     if command -v "$c" >/dev/null 2>&1; then PY=$c; break; fi
   done
 fi
-[ -n "$PY" ] || falha "nao encontrei Python. Indique com --python CAMINHO."
-"$PY" -c 'import sys; sys.exit(sys.version_info < (3, 8))' || falha "e preciso Python 3.8 ou mais novo em $PY"
+[ -n "$PY" ] || falha "Python が見つかりません。--python パス で指定してください。"
+"$PY" -c 'import sys; sys.exit(sys.version_info < (3, 8))' || falha "$PY は Python 3.8 以降である必要があります"
 echo "$PY" > "$INT/python.txt"
 
 mkdir -p "$INT/temporarios"
 export TMPDIR="$INT/temporarios" PIP_NO_CACHE_DIR=1 PIP_USER=0 PIP_REQUIRE_VIRTUALENV=0 PYTHONDONTWRITEBYTECODE=1
-export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore PIP_NO_INPUT=1
+export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_ROOT_USER_ACTION=ignore PIP_NO_INPUT=1 PYTHONUTF8=1
 if [ -f "$INT/ca.crt" ]; then export PIP_CERT="$INT/ca.crt" SSL_CERT_FILE="$INT/ca.crt" REQUESTS_CA_BUNDLE="$INT/ca.crt"; fi
 
-instala() {  # instala numa pasta separada, sem tocar no ambiente analisado
+instala() {  # 別のフォルダにインストールし、解析対象の環境には触れない
   if "$PY" -m pip --version >/dev/null 2>&1; then
     "$PY" -m pip install -q --target "$FERR" "$@" > "$INT/instalacao.log" 2>&1 || true
   elif command -v uv >/dev/null 2>&1; then
@@ -1318,40 +1324,40 @@ instala() {  # instala numa pasta separada, sem tocar no ambiente analisado
   fi
   if ! [ -d "$FERR/$1" ]; then
     tail -n 5 "$INT/instalacao.log" >&2 2>/dev/null || true
-    falha "nao consegui instalar $1. Verifique acesso ao PyPI, proxy, PIP_INDEX_URL ou --ca."
+    falha "$1 をインストールできませんでした。PyPI への接続、プロキシ、PIP_INDEX_URL、--ca を確認してください。"
   fi
 }
 
-echo "==> Ambiente: $("$PY" -c 'import sys; print(sys.prefix, "| Python", sys.version.split()[0])')"
+echo "==> 環境: $("$PY" -c 'import sys; print(sys.prefix, "| Python", sys.version.split()[0])')"
 
-mapeia_imports() {  # $1: imports ou gerar
+mapeia_imports() {  # $1: imports または gerar
   versao=$("$PY" -c 'import sys; print("py3%d" % min(sys.version_info[1], 14))')
   set -- "$1" check --select F401 --isolated --no-cache --no-respect-gitignore --target-version "$versao" \
     --output-format json --extend-exclude triagem-deptry --extend-exclude triagem_deptry.py --extend-exclude '*.ipynb' .
   alvo=$1; shift
   "$FERR/bin/ruff" "$@" > "$INT/ruff.json" 2> "$INT/ruff.log" || true
   "$FERR/bin/ruff" "$@" --ignore-noqa > "$INT/ruff-sem-noqa.json" 2>> "$INT/ruff.log" || true
-  if ! [ -s "$INT/ruff.json" ]; then tail -n 5 "$INT/ruff.log" >&2; falha "o ruff nao terminou."; fi
+  if ! [ -s "$INT/ruff.json" ]; then tail -n 5 "$INT/ruff.log" >&2; falha "ruff が正常に終了しませんでした。"; fi
   TRIAGEM_FERRAMENTAS="$FERR" "$PY" "$INT/mapa_imports.py" "$alvo" . "$OUT" "$INT"
 }
 
 if [ "$MODO" = imports ]; then
-  echo "==> Baixando ruff para uma pasta temporaria"
-  instala ruff
+  echo "==> ruff を一時フォルダにダウンロードしています"
+  instala ruff packaging
   cd "$PROJ"
-  echo "==> Mapeando os imports dos arquivos .py"
+  echo "==> .py ファイルの import を調べています"
   mapeia_imports imports
   exit 0
 fi
 
 if [ "$MODO" = gerar ]; then
-  echo "==> Baixando uv e ruff para uma pasta temporaria"
-  instala uv ruff
+  echo "==> uv と ruff を一時フォルダにダウンロードしています"
+  instala uv ruff packaging
   if [ -n "${PIP_INDEX_URL:-}" ]; then export UV_DEFAULT_INDEX="$PIP_INDEX_URL"; fi
   if [ -n "${PIP_EXTRA_INDEX_URL:-}" ]; then export UV_EXTRA_INDEX_URL="$PIP_EXTRA_INDEX_URL"; fi
-  export UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never UV_CUSTOM_COMPILE_COMMAND="triagem_deptry.sh --gerar"
-  # Com indice extra (ex.: PyTorch/CUDA), o uv so olharia o primeiro indice que tem o
-  # pacote. Esta opcao faz como o pip; e o indice precisa ir junto para a lista final.
+  export UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never UV_CUSTOM_COMPILE_COMMAND="triagem_deptry_ja.sh --gerar"
+  # 追加インデックス (例: PyTorch/CUDA) がある場合、uv はそのパッケージを持つ最初のインデックス
+  # しか見ない。このオプションで pip と同じ動作にする。インデックスは最終リストにも必要。
   set --
   if grep -qE '^(-i|--index-url|--extra-index-url|-f|--find-links)' "$PROJ/requirements.in"; then
     set -- --index-strategy unsafe-best-match --emit-index-url --emit-find-links
@@ -1359,31 +1365,31 @@ if [ "$MODO" = gerar ]; then
   sed -n 's/^#imagem-base: //p' "$PROJ/requirements.in" | tr ' ' '\n' > "$INT/imagem-base.txt"
   if grep -q . "$INT/imagem-base.txt"; then set -- "$@" --excludes "$INT/imagem-base.txt"; fi
   cd "$PROJ"
-  echo "==> Compilando requirements.in"
+  echo "==> requirements.in をコンパイルしています"
   "$FERR/bin/uv" pip compile -q --python "$PY" "$@" requirements.in \
-    -c "$OUT/requirements.antes.txt" -o "$INT/novo.txt" > /dev/null || falha "o uv nao conseguiu montar a lista (mensagem acima)."
-  echo "==> Conferindo se algum .py ainda importa o que saiu"
+    -c "$OUT/requirements.antes.txt" -o "$INT/novo.txt" > /dev/null || falha "uv がリストを生成できませんでした (上のメッセージを参照)。"
+  echo "==> 削除されるライブラリを import している .py が残っていないか確認しています"
   mapeia_imports gerar
   if ! [ -f "$OUT/bloqueio.txt" ]; then cp "$INT/novo.txt" "$OUT/requirements.novo.txt"; fi
   exit 0
 fi
 
-# A foto do ambiente vem ANTES das ferramentas, que vao para uma pasta separada.
+# 環境の記録は、ツールを入れる前に取る。ツールは別のフォルダに入れる。
 "$PY" "$INT/lista.py" > "$INT/lista.txt"
 "$PY" "$INT/lista.py" --tudo > "$OUT/requirements.antes.txt"
-grep -q "==" "$INT/lista.txt" || falha "nenhum pacote instalado em $PY. E o Python certo?"
+grep -q "==" "$INT/lista.txt" || falha "$PY にはパッケージが 1 つもインストールされていません。正しい Python ですか?"
 
-echo "==> Baixando deptry e ruff para uma pasta temporaria"
+echo "==> deptry と ruff を一時フォルダにダウンロードしています"
 instala deptry ruff
 
 cd "$PROJ"
-echo "==> Mapeando os imports dos arquivos .py"
+echo "==> .py ファイルの import を調べています"
 mapeia_imports imports
 
-echo "==> Rodando o deptry"
-# Configuracao neutra: um pyproject com [project] faria o deptry ignorar a lista.
-# Nao pode ser vazia: o deptry do Python 3.8/3.9 deixaria de imprimir o resultado.
-# Exclusao extra: um venv com nome incomum contaria como codigo do projeto.
+echo "==> deptry を実行しています"
+# 中立的な設定: [project] を含む pyproject があると、deptry はリストを無視してしまう。
+# 空にはできない。Python 3.8/3.9 用の deptry が結果を出力しなくなるため。
+# 追加の除外: 一般的でない名前の venv は、プロジェクトのコードとみなされてしまう。
 printf '[tool.deptry]\nignore_notebooks = false\n' > "$INT/neutro.toml"
 PYTHONPATH="$FERR${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m deptry . --no-ansi \
   --config "$INT/neutro.toml" --requirements-files "$INT/lista.txt" \
@@ -1391,50 +1397,50 @@ PYTHONPATH="$FERR${PYTHONPATH:+:$PYTHONPATH}" "$PY" -m deptry . --no-ansi \
   > "$OUT/deptry-antes.txt" 2>&1 || true
 if ! grep -qE '^(Found [0-9]+ dependency issue|Success!)' "$OUT/deptry-antes.txt"; then
   tail -n 5 "$OUT/deptry-antes.txt" >&2
-  falha "o deptry nao terminou. Veja deptry-antes.txt."
+  falha "deptry が正常に終了しませんでした。deptry-antes.txt を確認してください。"
 fi
 
-echo "==> Cruzando com o projeto"
+echo "==> プロジェクトと照合しています"
 TRIAGEM_FERRAMENTAS="$FERR" TRIAGEM_LISTA="$INT/lista.txt" TRIAGEM_REQUISITOS="$REQ" \
   TRIAGEM_IMPORTS="$INT/imports.json" TRIAGEM_SUGESTAO="$OUT/requirements.in.sugerido" "$PY" "$INT/triagem_deptry.py" "$OUT/deptry-antes.txt" . > "$OUT/triagem.txt"
 if ! grep -q '"pendentes": 0' "$INT/imports.json"; then
-  printf '\nATENCAO: %sEles escondem sobras: resolva primeiro o imports-a-revisar.txt e rode a triagem de novo.\n' "$(cat "$INT/resumo-imports.txt")
+  printf '\n注意: %sこれらがあると、不要なライブラリが見つかりません。先に imports-a-revisar.txt を片付けてから、仕分けをやり直してください。\n' "$(cat "$INT/resumo-imports.txt")
 " >> "$OUT/triagem.txt"
 fi
 FIM_DENTRO
 
-# ---------------------------------------------------------------- execucao
+# ---------------------------------------------------------------- 実行
 if [ -z "$SERVICO" ]; then
   sh "$INTERNO/dentro.sh" "$PROJETO" "$SAIDA" "$PYTHON" "${SUDO_UID:+$SUDO_UID:$SUDO_GID}" "$REQUISITOS" "$MODO"
 else
-  # No Docker sem root, o root do container ja e o seu usuario.
+  # rootless Docker では、コンテナの root がそのまま自分のユーザーになる。
   DONO="${SUDO_UID:-$(id -u)}:${SUDO_GID:-$(id -g)}"
   if docker info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then DONO=""; fi
-  chmod 777 "$SAIDA" "$INTERNO"  # a imagem pode usar um usuario comum
+  chmod 777 "$SAIDA" "$INTERNO"  # イメージが一般ユーザーで動く場合があるため
   chmod a+r "$INTERNO"/*
   VARS=()
   for v in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_TRUSTED_HOST; do
     if [ -n "${!v:-}" ]; then VARS+=(-e "$v"); fi
   done
-  passo "Abrindo um container descartavel de '$SERVICO' (projeto montado como somente leitura)"
+  passo "'$SERVICO' の使い捨てコンテナを起動しています (プロジェクトは読み取り専用でマウント)"
   if ! "${COMPOSE[@]}" run --rm --no-deps -T ${VARS[@]+"${VARS[@]}"} \
       -v "$PROJETO:/projeto:ro" -v "$SAIDA:/saida" -w / --entrypoint sh "$SERVICO" \
       /saida/interno/dentro.sh /projeto /saida "$PYTHON" "$DONO" "$REQUISITOS" "$MODO" </dev/null 2>"$SAIDA/erros.log"; then
-    grep -vE '^ *Container ' "$SAIDA/erros.log" | tail -n 12 >&2
+    grep -avE '^ *Container ' "$SAIDA/erros.log" | tail -n 12 >&2
     chmod 755 "$SAIDA" "$INTERNO"
-    erro "a analise no container falhou (log em triagem-deptry/erros.log)"
+    erro "コンテナ内の解析に失敗しました (ログ: triagem-deptry/erros.log)"
   fi
   chmod 755 "$SAIDA" "$INTERNO"
-  # Se a imagem usa um usuario comum, os arquivos nasceram com o dono dele.
+  # イメージが一般ユーザーで動く場合、ファイルの所有者はそのユーザーになっている。
   for f in "$SAIDA"/*.txt "$SAIDA"/*.sugerido; do [ -f "$f" ] || continue; cp "$f" "$f.novo" && mv -f "$f.novo" "$f"; done
 
-  # Pacotes instalados a mao no container em uso nao existem na imagem.
+  # 稼働中のコンテナに手動で入れたパッケージは、イメージには存在しない。
   CID=""
   if [ "$MODO" = triar ]; then CID=$("${COMPOSE[@]}" ps -q "$SERVICO" 2>/dev/null | head -n 1 || true); fi
   if [ -n "$CID" ] && docker exec -i "$CID" "$(cat "$INTERNO/python.txt")" - < "$INTERNO/lista.py" > "$INTERNO/em-uso.txt" 2>/dev/null; then
     DIFERENCA=$(LC_ALL=C comm -13 <(LC_ALL=C sort "$INTERNO/lista.txt") <(LC_ALL=C sort "$INTERNO/em-uso.txt"))
     if [ -n "$DIFERENCA" ]; then
-      printf '\nATENCAO: o container em uso tem pacotes que a imagem nao tem. Eles somem na proxima reconstrucao\ne ficaram fora desta analise. Se forem necessarios, declare-os:\n%s\n' "$DIFERENCA" >> "$SAIDA/triagem.txt"
+      printf '\n注意: 稼働中のコンテナには、イメージにないパッケージが入っています。次回の再ビルドで消え、\n今回の解析にも含まれていません。必要なものは requirements.in に書いてください:\n%s\n' "$DIFERENCA" >> "$SAIDA/triagem.txt"
     fi
   fi
 fi
@@ -1445,21 +1451,21 @@ rm -rf "${SAIDA:?}/interno"
 if [ "$MODO" = imports ]; then
   printf '\n%s\n\n' "$RESUMO"
   head -n 120 "$SAIDA/imports-a-revisar.txt"
-  if [ "$(wc -l < "$SAIDA/imports-a-revisar.txt")" -gt 120 ]; then printf '... a lista continua no arquivo\n'; fi
-  printf '\nTarefas:       %s\nMapa completo: %s\n' "$SAIDA/imports-a-revisar.txt" "$SAIDA/imports-mapa.txt"
-  if [ -n "$SUGESTAO_VELHA" ]; then printf 'A sugestao de requirements.in anterior foi apagada, porque era de antes desta limpeza.\n'; fi
-  if grep -q '^Nenhum import sem uso pendente' "$SAIDA/imports-a-revisar.txt"; then printf 'Proximo passo: rode este script de novo, SEM --imports. So entao sai a nova sugestao de requirements.in.\n'
-  else printf 'Nada foi alterado. Resolva a lista, teste o sistema e rode de novo com --imports.\n'; fi
+  if [ "$(wc -l < "$SAIDA/imports-a-revisar.txt")" -gt 120 ]; then printf '... 続きはファイルを参照してください\n'; fi
+  printf '\n作業リスト: %s\n全体の一覧: %s\n' "$SAIDA/imports-a-revisar.txt" "$SAIDA/imports-mapa.txt"
+  if [ -n "$SUGESTAO_VELHA" ]; then printf '以前の requirements.in の提案は、今回の整理より前のものなので削除しました。\n'; fi
+  if grep -q '^未対応の未使用 import はありません' "$SAIDA/imports-a-revisar.txt"; then printf '次の手順: --imports を付けずに、このスクリプトをもう一度実行してください。新しい requirements.in の提案はそこで作られます。\n'
+  else printf '何も変更していません。リストを片付けてシステムをテストし、もう一度 --imports を付けて実行してください。\n'; fi
   exit 0
 fi
 
 if [ "$MODO" = gerar ] && [ -f "$SAIDA/bloqueio.txt" ]; then
-  printf '\nBLOQUEADO: estas bibliotecas sairam do requirements.in, mas o codigo ainda as importa.\nO sistema pararia com ModuleNotFoundError:\n\n' >&2
+  printf '\nブロック: 次のライブラリは requirements.in から外れていますが、コードがまだ import しています。\nこのままではシステムが ModuleNotFoundError で停止します:\n\n' >&2
   cat "$SAIDA/bloqueio.txt" >&2
-  printf '\nPara cada uma, escolha:\n' >&2
-  printf '  - tire o import do codigo e rode --gerar de novo; ou\n' >&2
-  printf '  - devolva a biblioteca ao requirements.in; ou\n' >&2
-  printf '  - se ela vem do Dockerfile ou da imagem base, acrescente ao requirements.in a linha:  #imagem-base: NOME\n' >&2
+  printf '\nそれぞれについて、次のいずれかを選んでください:\n' >&2
+  printf '  - コードから import を削除し、もう一度 --gerar を実行する\n' >&2
+  printf '  - ライブラリを requirements.in に戻す\n' >&2
+  printf '  - Dockerfile やベースイメージで入れている場合は、requirements.in に次の行を追加する:  #imagem-base: ライブラリ名\n' >&2
   exit 1
 fi
 
@@ -1471,23 +1477,23 @@ if [ "$MODO" = gerar ]; then
   BASE=$(sed -n 's/^#imagem-base: //p' requirements.in | tr ' ' '\n')
   SAEM=$(grep -vxE 'setuptools|wheel' <<<"$SAEM" | grep -vxF -- "${BASE:-nenhum}" || true)
   conta() { grep -cvE '^(setuptools|wheel)==' <<<"$1" || true; }
-  printf '\nPacotes: %s -> %s\n' "$(conta "$ANTES")" "$(conta "$NOVO")"
-  printf 'Saem: %s\n' "$(paste -sd' ' <<<"${SAEM:-nenhum}")"
-  if [ -n "$MUDAM" ]; then printf 'ATENCAO, novos ou com versao diferente: %s\n' "$(paste -sd' ' <<<"$MUDAM")"
-  else printf 'Versoes: todas iguais as de hoje\n'; fi
-  if [ -n "$BASE" ]; then printf 'Ficam por conta da imagem base, fora da lista: %s\n' "$(paste -sd' ' <<<"$BASE")"; fi
+  printf '\nパッケージ数: %s -> %s\n' "$(conta "$ANTES")" "$(conta "$NOVO")"
+  printf '削除: %s\n' "$(paste -sd' ' <<<"${SAEM:-なし}")"
+  if [ -n "$MUDAM" ]; then printf '注意: 新規、またはバージョンが異なるもの: %s\n' "$(paste -sd' ' <<<"$MUDAM")"
+  else printf 'バージョン: すべて現在と同じ\n'; fi
+  if [ -n "$BASE" ]; then printf 'ベースイメージ側で用意されるため、リストに含めないもの: %s\n' "$(paste -sd' ' <<<"$BASE")"; fi
   GPU=$(grep -E '^(nvidia|cuda|cupy|torch|torchvision|torchaudio|triton)(-|$)|-(cu[0-9]+|cuda[0-9]*x?|gpu)$' <<<"$SAEM" | paste -sd' ' || true)
-  if [ -n "$GPU" ]; then printf 'ATENCAO, saem bibliotecas de GPU: %s\n  Confirme que nenhuma outra as usa: sem elas, algumas passam a rodar em CPU sem avisar.\n' "$GPU"; fi
-  if [ -n "$COMENTADOS" ]; then printf 'Voce comentou o import destas, mas elas continuam:\n%s\n' "$COMENTADOS"; fi
-  printf 'O motivo de cada pacote da lista esta em triagem-deptry/por-que-ficou.txt\n'
+  if [ -n "$GPU" ]; then printf '注意: GPU 用ライブラリが削除されます: %s\n  他のライブラリが使っていないか確認してください。これらがないと、警告なしに CPU で動作するものがあります。\n' "$GPU"; fi
+  if [ -n "$COMENTADOS" ]; then printf 'import をコメントアウトしても、次のライブラリは残ります:\n%s\n' "$COMENTADOS"; fi
+  printf '各パッケージが残った理由は triagem-deptry/por-que-ficou.txt にあります\n'
   if [ -n "$AVISOS" ]; then printf '%s\n' "$AVISOS"; fi
-  printf '\nSeu requirements.txt NAO foi alterado. Se estiver de acordo:\n'
+  printf '\nrequirements.txt は変更していません。問題がなければ、次を実行してください:\n'
   printf '  cp triagem-deptry/requirements.novo.txt %s\n' "${REQUISITOS:-requirements.txt}"
   exit 0
 fi
 
 printf '\n'
 cat "$SAIDA/triagem.txt"
-printf '\nResultados em %s\n' "$SAIDA"
-printf 'Nada foi removido. Proximo passo: revise triagem-deptry/requirements.in.sugerido (nos grupos 3 e 4, tire o # do que voce usa),\n'
-printf 'copie-o para requirements.in e rode este script de novo com --gerar.\n'
+printf '\n結果の出力先: %s\n' "$SAIDA"
+printf '何も削除していません。次の手順: triagem-deptry/requirements.in.sugerido を確認し (グループ 3 と 4 は、使うものだけ # を外す)、\n'
+printf 'requirements.in にコピーしてから、もう一度 --gerar を付けて実行してください。\n'
